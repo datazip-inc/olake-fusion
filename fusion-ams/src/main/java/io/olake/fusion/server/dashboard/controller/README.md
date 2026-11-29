@@ -32,7 +32,7 @@ terminal, logs, login and API tokens, overview, settings and a few small ones.
 | `OptimizerGroupController` | Optimizer groups (resource groups), optimizers per group, tables per group, scale out | `OptimizerManager`, `TableManager`, `Containers` |
 | `OptimizerController` | Create an optimizer from a body (`POST /optimize/optimizers`) and release one by `jobId` | `OptimizerManager`, `Containers`, `AbstractOptimizerContainer` |
 | `TerminalController` | SQL terminal: submit a script, read logs and results, stop, examples | `TerminalManager`, `SqlExample` |
-| `LogController` | Read Spark compaction logs of one optimizing process from disk, as JSON or as a download | Local file system under `LOG_DIR` |
+| `LogController` | Read Spark compaction logs of one optimizing process from disk, as JSON or as a download; the JSON includes the process type | Local file system under `LOG_DIR`, `TableProcessMapper`, `SnapshotExpiryProcessMapper` |
 | `LoginController` | Password login, current user, logout | `PasswdAuthenticationProvider` (via `HttpAuthenticationFactory`) |
 | `ApiTokenController` | Create, list, delete API tokens; compute and **check** request signatures | `APITokenManager`, `ParamSignatureCalculator` |
 | `OverviewController` | Overview summary, history and top tables, from the cache in `OverviewManager` | `OverviewManager` |
@@ -129,7 +129,7 @@ List endpoints take `page` (default 1) and `pageSize` (default 20) and return `P
 
 | Method + path | Handler | Returns | OLake-UI |
 | --- | --- | --- | --- |
-| `GET /logs/process/{processId}` | `LogController.getProcessLogs` | `{processId, exists, driverLog{exists, content}, taskLogs[{taskId, exists, content}]}` | yes (forwarded) |
+| `GET /logs/process/{processId}` | `LogController.getProcessLogs` | `{processId, processType, exists, driverLog{exists, content}, taskLogs[{taskId, exists, content}]}` | yes (forwarded) |
 | `GET /logs/process/{processId}/download` | `downloadProcessLogs` | tar stream `compaction-logs-<id>.tar` of all `*.log` | yes (forwarded) |
 | `GET /logs/process/{processId}/file/{fileId}` | `downloadLogFile` | one `<fileId>.log` as text (`driver` or a task id) | yes (forwarded) |
 | `POST /files` (multipart field `file`) | `PlatformFileInfoController.uploadFile` | `{id, url}`; `.xml` must parse as Hadoop config | |
