@@ -84,6 +84,10 @@ public interface SnapshotExpiryProcessMapper {
           + " ORDER BY process_id DESC LIMIT 1 OFFSET #{keep}")
   Long selectNewestOverLimit(@Param("tableId") long tableId, @Param("keep") int keep);
 
+  /** Number of expiry runs with this process id: 1 if it is an expiry run, otherwise 0. */
+  @Select("SELECT COUNT(1) FROM snapshot_expiry_process WHERE process_id = #{processId}")
+  int countByProcessId(@Param("processId") long processId);
+
   @Delete(
       "DELETE FROM snapshot_expiry_process WHERE process_id <= #{processId} AND table_id = #{tableId}")
   void deleteBefore(@Param("tableId") long tableId, @Param("processId") long processId);
