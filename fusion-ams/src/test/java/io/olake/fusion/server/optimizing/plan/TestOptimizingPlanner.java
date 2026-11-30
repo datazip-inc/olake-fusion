@@ -21,7 +21,6 @@
 package io.olake.fusion.server.optimizing.plan;
 
 import io.olake.fusion.BasicTableTestHelper;
-import io.olake.fusion.OptimizerProperties;
 import io.olake.fusion.TableFormat;
 import io.olake.fusion.TableTestHelper;
 import io.olake.fusion.catalog.BasicCatalogTestHelper;
@@ -95,12 +94,7 @@ public class TestOptimizingPlanner extends TestOptimizingEvaluator {
 
   @Override
   protected AbstractOptimizingPlanner buildOptimizingEvaluator() {
-    return IcebergTableUtil.createOptimizingPlanner(
-        getTableRuntime(),
-        getFusionTable(),
-        1,
-        OptimizerProperties.MAX_INPUT_FILE_SIZE_PER_THREAD_DEFAULT,
-        1L);
+    return IcebergTableUtil.createOptimizingPlanner(getTableRuntime(), getFusionTable(), 1, 1L);
   }
 
   @Override

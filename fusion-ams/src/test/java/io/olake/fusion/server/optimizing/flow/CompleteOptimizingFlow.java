@@ -26,7 +26,6 @@ import static io.olake.fusion.table.TableProperties.SELF_OPTIMIZING_MINOR_TRIGGE
 import static io.olake.fusion.table.TableProperties.SELF_OPTIMIZING_TARGET_SIZE;
 
 import io.olake.fusion.FusionTable;
-import io.olake.fusion.OptimizerProperties;
 import io.olake.fusion.ServerTableIdentifier;
 import io.olake.fusion.config.OptimizingConfig;
 import io.olake.fusion.config.TableConfiguration;
@@ -195,11 +194,7 @@ public class CompleteOptimizingFlow {
     Mockito.when(tableRuntime.getTableIdentifier())
         .thenReturn(ServerTableIdentifier.of(1L, "a", "b", "c", fusionTable.format()));
     return IcebergTableUtil.createOptimizingPlanner(
-        tableRuntime,
-        fusionTable,
-        availableCore,
-        OptimizerProperties.MAX_INPUT_FILE_SIZE_PER_THREAD_DEFAULT,
-        tableRuntime.getProcessId());
+        tableRuntime, fusionTable, availableCore, tableRuntime.getProcessId());
   }
 
   private OptimizingConfig optimizingConfig() {

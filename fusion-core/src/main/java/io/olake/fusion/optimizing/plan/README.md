@@ -127,9 +127,8 @@ and in the label. `enoughContent()` exists but is not called.
 
 ### Step 4: split into tasks (`AbstractOptimizingPlanner.planTasks`, `BinPackingTaskSplitter`)
 
-1. Necessary partitions are sorted by `getWeight()` (cost) descending. `maxInputSize` is
-   `Double.MAX_VALUE`, so every necessary partition is planned in one pass; `targetTaskCount` is
-   computed but ignored by the bin-packing splitter.
+1. The planner sorts necessary partitions by `getWeight()` (cost) descending and plans them all in
+   one pass. The planner computes `targetTaskCount`, which the bin-packing splitter ignores.
 2. Per partition, `splitTasks`:
    1. Bin-pack `undersizedSegmentFiles` with `BinPacking.ListPacker(max(targetSize, maxTaskSize),
       Integer.MAX_VALUE, false)` by file size. Bins with more than one file become rewrite tasks.
