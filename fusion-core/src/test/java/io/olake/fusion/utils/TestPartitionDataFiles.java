@@ -151,6 +151,19 @@ public class TestPartitionDataFiles {
   }
 
   @Test
+  public void testMultipleTransformsOfSameColumn() {
+    Schema schema = new Schema(Types.NestedField.required(1, "id", Types.IntegerType.get()));
+    PartitionSpec spec = PartitionSpec.builderFor(schema).identity("id").bucket("id", 8).build();
+    PartitionKey partitionKey = new PartitionKey(spec, schema);
+    partitionKey.partition(GenericRecord.create(schema).copy("id", 42));
+
+    StructLike partitionData = PartitionDataFiles.data(spec, spec.partitionToPath(partitionKey));
+    Assert.assertEquals(
+        StructLikeWrapper.forType(spec.partitionType()).set(partitionKey),
+        StructLikeWrapper.forType(spec.partitionType()).set(partitionData));
+  }
+
+  @Test
   public void testNullPartition() {
     Schema schema = new Schema(Types.NestedField.required(1, "name", Types.StringType.get()));
     PartitionSpec spec = PartitionSpec.builderFor(schema).identity("name").build();
