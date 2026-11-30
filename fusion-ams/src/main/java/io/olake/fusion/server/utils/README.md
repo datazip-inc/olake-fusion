@@ -37,7 +37,7 @@ background thread) and are called from:
 
 ### Planner and evaluator creation
 
-`IcebergTableUtil#createOptimizingPlanner(tableRuntime, table, availableCore, maxInputSizePerThread, processId)`:
+`IcebergTableUtil#createOptimizingPlanner(tableRuntime, table, availableCore, processId)`:
 
 1. Builds a partition filter: `Expressions.alwaysTrue()` if `tableRuntime.getPendingInput()` is
    `null`, otherwise the OR of `ExpressionUtil.convertPartitionDataToDataFilter` for each pending
