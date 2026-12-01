@@ -1,0 +1,33 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {"name": "olake-fusion-optimizer", "namespace": "olake"},
+  "spec": {
+    "replicas": 1,
+    "template": {
+      "spec": {
+        "serviceAccountName": "olake-fusion",
+        "containers": [
+          {
+            "name": "optimizer",
+            "image": "registry-1.docker.io/olakego/fusion-spark:latest",
+            "command": ["/opt/spark/bin/spark-submit"],
+            "args": [
+              "--properties-file", "/usr/local/amoro/conf/spark-defaults.conf",
+              "--deploy-mode", "client",
+              "--conf", "spark.driver.bindAddress=$(POD_IP)",
+              "--conf", "spark.kubernetes.driver.pod.name=$(POD_NAME)",
+              "--class", "org.apache.amoro.optimizer.spark.SparkOptimizer",
+              "local:///opt/spark/usrlib/optimizer-job.jar",
+              "-a", "thrift://olake-fusion-optimizing.olake.svc.cluster.local:1261",
+              "-p", "3",
+              "-g", "spark-container",
+              "-id", "olake-fusion-optimizer"
+            ],
+            "resources": {"requests": {"cpu": "500m", "memory": "2Gi"}}
+          }
+        ]
+      }
+    }
+  }
+}

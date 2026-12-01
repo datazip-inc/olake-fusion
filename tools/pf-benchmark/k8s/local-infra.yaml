@@ -1,0 +1,110 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Modified by Datazip Inc. in 2026
+#
+
+# Local test infrastructure for the benchmark (not for EKS): MinIO and one Iceberg REST catalog per
+# arm (D-6), in namespace pf-infra. The REST fixtures keep their catalog in memory: do not restart
+# them during a run (README "Limits").
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pf-infra
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: minio, namespace: pf-infra}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: minio}}
+  template:
+    metadata: {labels: {app: minio}}
+    spec:
+      containers:
+        - name: minio
+          image: minio/minio:latest
+          args: ["server", "/data"]
+          env:
+            - {name: MINIO_ROOT_USER, value: admin}
+            - {name: MINIO_ROOT_PASSWORD, value: password}
+          ports: [{containerPort: 9000}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: minio, namespace: pf-infra}
+spec:
+  selector: {app: minio}
+  ports: [{port: 9000, targetPort: 9000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rest-spark, namespace: pf-infra}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: rest-spark}}
+  template:
+    metadata: {labels: {app: rest-spark}}
+    spec:
+      containers:
+        - name: rest
+          image: apache/iceberg-rest-fixture:latest
+          env:
+            - {name: AWS_ACCESS_KEY_ID, value: admin}
+            - {name: AWS_SECRET_ACCESS_KEY, value: password}
+            - {name: AWS_REGION, value: us-east-1}
+            - {name: CATALOG_WAREHOUSE, value: "s3://bench/warehouse-spark/"}
+            - {name: CATALOG_IO__IMPL, value: org.apache.iceberg.aws.s3.S3FileIO}
+            - {name: CATALOG_S3_ENDPOINT, value: "http://minio.pf-infra.svc.cluster.local:9000"}
+            - {name: CATALOG_S3_PATH__STYLE__ACCESS, value: "true"}
+          ports: [{containerPort: 8181}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: rest-spark, namespace: pf-infra}
+spec:
+  selector: {app: rest-spark}
+  ports: [{port: 8181, targetPort: 8181}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rest-fusion, namespace: pf-infra}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: rest-fusion}}
+  template:
+    metadata: {labels: {app: rest-fusion}}
+    spec:
+      containers:
+        - name: rest
+          image: apache/iceberg-rest-fixture:latest
+          env:
+            - {name: AWS_ACCESS_KEY_ID, value: admin}
+            - {name: AWS_SECRET_ACCESS_KEY, value: password}
+            - {name: AWS_REGION, value: us-east-1}
+            - {name: CATALOG_WAREHOUSE, value: "s3://bench/warehouse-fusion/"}
+            - {name: CATALOG_IO__IMPL, value: org.apache.iceberg.aws.s3.S3FileIO}
+            - {name: CATALOG_S3_ENDPOINT, value: "http://minio.pf-infra.svc.cluster.local:9000"}
+            - {name: CATALOG_S3_PATH__STYLE__ACCESS, value: "true"}
+          ports: [{containerPort: 8181}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: rest-fusion, namespace: pf-infra}
+spec:
+  selector: {app: rest-fusion}
+  ports: [{port: 8181, targetPort: 8181}]
