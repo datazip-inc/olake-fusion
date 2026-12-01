@@ -48,10 +48,13 @@ kubectl config current-context        # must print kind-pf-benchmark
 
 ### 2. Prepare the inputs
 
-With TPC-H `dbgen` (SF 1, 720 sets for 24 hours at one set every 2 minutes):
+With TPC-H `dbgen` (SF 1, 720 sets for 24 hours at one set every 2 minutes). `electrum/tpch-dbgen`
+is a community mirror of TPC's dbgen 2.14.0 with build fixes; the official generator is in the TPC-H
+Tools package from tpc.org (registration required). Clone it outside the repository:
 
 ```shell
-git clone https://github.com/electrum/tpch-dbgen.git /tmp/tpch-dbgen && make -C /tmp/tpch-dbgen
+[ -d /tmp/tpch-dbgen ] || git clone https://github.com/electrum/tpch-dbgen.git /tmp/tpch-dbgen
+make -C /tmp/tpch-dbgen CC="gcc -std=gnu89"   # GCC 14+ rejects dbgen's old C without -std=gnu89
 (cd /tmp/tpch-dbgen && ./dbgen -f -s 1 -T L && ./dbgen -f -s 1 -U 720)
 python3 tools/pf-benchmark/scripts/prepare_inputs.py --sf 1 --sets 720 \
   --s0 /tmp/tpch-dbgen/lineitem.tbl --updates /tmp/tpch-dbgen --out /tmp/pf-inputs
@@ -70,13 +73,17 @@ python3 tools/pf-benchmark/scripts/prepare_inputs.py --synthetic --s0-rows 2000 
 kubectl apply -f tools/pf-benchmark/k8s/local-infra.yaml
 kubectl -n pf-infra rollout status deploy/minio deploy/rest-spark deploy/rest-fusion
 kubectl -n pf-infra port-forward svc/minio 9000:9000 >/dev/null 2>&1 &
-docker run --rm --network host -v /tmp/pf-inputs:/inputs --entrypoint sh minio/mc -c \
+MC_IMAGE=olakego/minio:RELEASE.2025-04-03T14-56-28Z   # has the mc client; minio/mc is gone from Docker Hub
+docker run --rm --network host -v /tmp/pf-inputs:/inputs --entrypoint sh $MC_IMAGE -c \
   "mc alias set m http://localhost:9000 admin password && mc mb -p m/bench && \
    mc cp -r /inputs/ m/bench/tpch/sf1/"
+mc() { docker run --rm --network host --entrypoint sh $MC_IMAGE -c \
+  "mc alias set m http://localhost:9000 admin password >/dev/null && mc $*"; }   # used in step 11
 ```
 
 On macOS, `--network host` does not reach the port-forward; use `mc` installed locally
-(`brew install minio/stable/mc`) with the same three commands instead.
+(`brew install minio/stable/mc`, then `mc alias set m http://localhost:9000 admin password`) and
+run the `mc` commands directly instead.
 
 ### 4. Install Fusion with OLake-Helm
 
@@ -217,7 +224,7 @@ When the resources match, it resumes the CronJobs and starts the query pods.
 kubectl -n pf-benchmark get cronjobs,jobs,pods
 kubectl -n pf-benchmark logs deploy/query-spark -f
 kubectl -n pf-benchmark logs deploy/query-fusion -f
-mc cat m/bench/results/run-1/queries-spark.csv       # the mc alias from step 3
+mc cat m/bench/results/run-1/queries-spark.csv       # the mc function from step 3
 mc cat m/bench/results/run-1/compactions-fusion.csv
 ```
 

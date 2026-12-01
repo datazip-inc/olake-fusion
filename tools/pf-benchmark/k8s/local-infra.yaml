@@ -37,7 +37,8 @@ spec:
     spec:
       containers:
         - name: minio
-          image: minio/minio:latest
+          # minio/minio is no longer published on Docker Hub; the repo's own copy (as in local-test/)
+          image: olakego/minio:RELEASE.2025-04-03T14-56-28Z
           args: ["server", "/data"]
           env:
             - {name: MINIO_ROOT_USER, value: admin}
