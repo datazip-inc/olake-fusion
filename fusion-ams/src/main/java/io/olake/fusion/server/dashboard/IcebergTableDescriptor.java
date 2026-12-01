@@ -369,11 +369,21 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
 
   @Override
   public List<PartitionBaseInfo> getTablePartitions(FusionTable fusionTable) {
-    if (fusionTable.table().spec().isUnpartitioned()) {
+    Table table = fusionTable.table();
+    Map<Integer, PartitionSpec> specs = table.specs();
+    if (!hasPartitionedSpec(specs)) {
       return new ArrayList<>();
     }
 
-    return collectPartitionsFromTable(fusionTable.table());
+    // Iceberg's PARTITIONS table can merge identical tuples from different specs.
+    if (specs.size() > 1) {
+      return collectPartitionsFromFileScan(table);
+    }
+    return collectPartitionsFromTable(table);
+  }
+
+  private static boolean hasPartitionedSpec(Map<Integer, PartitionSpec> specs) {
+    return specs.values().stream().anyMatch(PartitionSpec::isPartitioned);
   }
 
   /**
@@ -469,7 +479,8 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
    * @return List of partition information
    */
   protected List<PartitionBaseInfo> collectPartitionsFromFileScan(Table table) {
-    Map<String, PartitionBaseInfo> partitionMap = new HashMap<>();
+    Map<Pair<Integer, String>, PartitionBaseInfo> partitionMap = new HashMap<>();
+    Map<Integer, PartitionSpec> specs = table.specs();
 
     IcebergFindFiles manifestReader =
         new IcebergFindFiles(table).ignoreDeleted().planWith(executorService);
@@ -479,20 +490,15 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
 
       for (IcebergFindFiles.IcebergManifestEntry entry : entries) {
         ContentFile<?> file = entry.getFile();
-        PartitionSpec spec = table.specs().get(file.specId());
-        String partitionPath = spec.partitionToPath(file.partition());
-
-        if (!partitionMap.containsKey(partitionPath)) {
-          PartitionBaseInfo partitionInfo = new PartitionBaseInfo();
-          partitionInfo.setPartition(partitionPath);
-          partitionInfo.setSpecId(file.specId());
-          partitionInfo.setFileCount(0);
-          partitionInfo.setFileSize(0L);
-          partitionInfo.setLastCommitTime(0L);
-          partitionMap.put(partitionPath, partitionInfo);
+        PartitionSpec spec = specs.get(file.specId());
+        if (spec.isUnpartitioned()) {
+          continue;
         }
-
-        PartitionBaseInfo partitionInfo = partitionMap.get(partitionPath);
+        String partitionPath = spec.partitionToPath(file.partition());
+        PartitionBaseInfo partitionInfo =
+            partitionMap.computeIfAbsent(
+                Pair.of(file.specId(), partitionPath),
+                key -> new PartitionBaseInfo(key.getRight(), key.getLeft(), 0, 0L, 0L));
         partitionInfo.setFileCount(partitionInfo.getFileCount() + 1);
         partitionInfo.setFileSize(partitionInfo.getFileSize() + file.fileSizeInBytes());
 
@@ -662,9 +668,16 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
     IcebergFindFiles manifestReader =
         new IcebergFindFiles(table).ignoreDeleted().planWith(executorService);
 
-    if (table.spec().isPartitioned() && partition != null && specId != null) {
-      GenericRecord partitionData = PartitionDataFiles.data(specs.get(specId), partition);
-      manifestReader.inPartitions(specs.get(specId), partitionData);
+    if (partition != null
+        && !partition.isBlank()
+        && !"null".equals(partition)
+        && specId != null
+        && hasPartitionedSpec(specs)) {
+      PartitionSpec spec = specs.get(specId);
+      Preconditions.checkArgument(
+          spec != null && spec.isPartitioned(), "Invalid partition spec ID: %s", specId);
+      GenericRecord partitionData = PartitionDataFiles.data(spec, partition);
+      manifestReader.inPartitions(spec, partitionData);
     }
 
     CloseableIterable<IcebergFindFiles.IcebergManifestEntry> entries = manifestReader.entries();
