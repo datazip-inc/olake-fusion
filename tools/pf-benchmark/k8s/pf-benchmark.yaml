@@ -116,9 +116,11 @@ spec:
           containers:
             - name: ingestion
               image: ${IMAGE}
-              command: ["java", "-cp", "/opt/spark/jars/*:/opt/pf-benchmark/lib/*", "io.olake.fusion.benchmark.Main"]
+              command: ["java", "-cp", "/opt/pf-benchmark/lib/*:/opt/spark/jars/*", "io.olake.fusion.benchmark.Main"]
               args: ["--ingestion", "--arm", "spark"]
               env:
+                # the JVM's default heap is 25 % of the pod
+                - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
                 - name: POD_IP
                   valueFrom: {fieldRef: {fieldPath: status.podIP}}
                 - name: POD_NAME
@@ -129,8 +131,8 @@ spec:
               envFrom:
                 - secretRef: {name: pf-benchmark-credentials}
               resources:
-                requests: {cpu: "1", memory: 2Gi}
-                limits: {cpu: "1", memory: 2Gi}
+                requests: {cpu: "2", memory: 4Gi}
+                limits: {cpu: "2", memory: 4Gi}
               volumeMounts:
                 - {name: config, mountPath: /etc/pf-benchmark}
           volumes:
@@ -166,9 +168,11 @@ spec:
           containers:
             - name: ingestion
               image: ${IMAGE}
-              command: ["java", "-cp", "/opt/spark/jars/*:/opt/pf-benchmark/lib/*", "io.olake.fusion.benchmark.Main"]
+              command: ["java", "-cp", "/opt/pf-benchmark/lib/*:/opt/spark/jars/*", "io.olake.fusion.benchmark.Main"]
               args: ["--ingestion", "--arm", "fusion"]
               env:
+                # the JVM's default heap is 25 % of the pod
+                - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
                 - name: POD_IP
                   valueFrom: {fieldRef: {fieldPath: status.podIP}}
                 - name: POD_NAME
@@ -179,8 +183,8 @@ spec:
               envFrom:
                 - secretRef: {name: pf-benchmark-credentials}
               resources:
-                requests: {cpu: "1", memory: 2Gi}
-                limits: {cpu: "1", memory: 2Gi}
+                requests: {cpu: "2", memory: 4Gi}
+                limits: {cpu: "2", memory: 4Gi}
               volumeMounts:
                 - {name: config, mountPath: /etc/pf-benchmark}
           volumes:
@@ -216,7 +220,7 @@ spec:
           containers:
             - name: compaction
               image: ${IMAGE}
-              command: ["java", "-Xmx${COMPACTION_DRIVER_MEMORY}", "-cp", "/opt/spark/jars/*:/opt/pf-benchmark/lib/*", "io.olake.fusion.benchmark.Main"]
+              command: ["java", "-Xmx${COMPACTION_DRIVER_MEMORY}", "-cp", "/opt/pf-benchmark/lib/*:/opt/spark/jars/*", "io.olake.fusion.benchmark.Main"]
               args: ["--compaction", "--arm", "spark"]
               env:
                 - name: POD_IP
@@ -257,9 +261,11 @@ spec:
       containers:
         - name: query
           image: ${IMAGE}
-          command: ["java", "-cp", "/opt/spark/jars/*:/opt/pf-benchmark/lib/*", "io.olake.fusion.benchmark.Main"]
+          command: ["java", "-cp", "/opt/pf-benchmark/lib/*:/opt/spark/jars/*", "io.olake.fusion.benchmark.Main"]
           args: ["--query", "--arm", "spark"]
           env:
+            # the JVM's default heap is 25 % of the pod
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
             - name: POD_IP
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
             - name: POD_NAME
@@ -298,9 +304,11 @@ spec:
       containers:
         - name: query
           image: ${IMAGE}
-          command: ["java", "-cp", "/opt/spark/jars/*:/opt/pf-benchmark/lib/*", "io.olake.fusion.benchmark.Main"]
+          command: ["java", "-cp", "/opt/pf-benchmark/lib/*:/opt/spark/jars/*", "io.olake.fusion.benchmark.Main"]
           args: ["--query", "--arm", "fusion"]
           env:
+            # the JVM's default heap is 25 % of the pod
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
             - name: POD_IP
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
             - name: POD_NAME

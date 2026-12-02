@@ -32,5 +32,6 @@ RUN chown -R spark:spark /opt/pf-benchmark
 USER spark
 
 # The entrypoint stays the Spark image's, which Spark's executor pods use. Benchmark pods set their
-# own command (k8s/pf-benchmark.yaml):
-#   java -cp '/opt/spark/jars/*:/opt/pf-benchmark/lib/*' io.olake.fusion.benchmark.Main <mode>
+# own command (k8s/pf-benchmark.yaml); the benchmark's jars come first, so its Avro 1.12 (needed by
+# Iceberg 1.7.2) wins over Spark's 1.11:
+#   java -cp '/opt/pf-benchmark/lib/*:/opt/spark/jars/*' io.olake.fusion.benchmark.Main <mode>

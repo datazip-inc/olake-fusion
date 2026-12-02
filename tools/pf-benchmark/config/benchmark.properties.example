@@ -23,6 +23,8 @@
 
 # --- run
 run.id=run-1
+# optional: --run stops the run after this long (s, m, h or d), for example 3h
+run.duration=3h
 table.name=tpch.lineitem
 
 # --- storage (MinIO locally; credentials from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_REGION)
@@ -65,6 +67,10 @@ compaction.spark.kubernetes.container.image=olakego/fusion-pf-benchmark:local
 compaction.spark.kubernetes.authenticate.executor.serviceAccountName=pf-benchmark
 compaction.spark.kubernetes.executor.deleteOnTermination=true
 compaction.spark.executor.extraClassPath=/opt/pf-benchmark/lib/*
+# executor pods need the S3 credentials too (the driver gets them from the Secret via envFrom)
+compaction.spark.kubernetes.executor.secretKeyRef.AWS_ACCESS_KEY_ID=pf-benchmark-credentials:AWS_ACCESS_KEY_ID
+compaction.spark.kubernetes.executor.secretKeyRef.AWS_SECRET_ACCESS_KEY=pf-benchmark-credentials:AWS_SECRET_ACCESS_KEY
+compaction.spark.kubernetes.executor.secretKeyRef.AWS_REGION=pf-benchmark-credentials:AWS_REGION
 compaction.spark.driver.memory=1g
 compaction.spark.executor.memory=4g
 compaction.spark.executor.cores=1

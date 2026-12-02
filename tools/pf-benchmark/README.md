@@ -15,7 +15,7 @@ image is built on `olakego/fusion-spark`, the Fusion optimizer's image, so both 
 Spark build (Spark 3.5.8, Scala 2.12, Java 17):
 
 ```shell
-./mvnw -Pskip-dashboard-build,pf-benchmark -DskipTests clean package -pl tools/pf-benchmark
+./mvnw -Pskip-dashboard-build,pf-benchmark -Drat.skip=true -DskipTests clean package -pl tools/pf-benchmark
 docker build -t olakego/fusion-pf-benchmark:local tools/pf-benchmark
 kind load docker-image olakego/fusion-pf-benchmark:local   # local Kind cluster
 ```
@@ -111,20 +111,24 @@ curl -s -b /tmp/fusion.cookies -H 'X-Request-Source: Web' -H 'Content-Type: appl
     "storageConfig": {"storage.type": "S3",
       "storage.s3.endpoint": "http://minio.pf-infra.svc.cluster.local:9000",
       "storage.s3.region": "us-east-1"},
-    "authConfig": {"auth.type": "AKSK", "auth.aksk.access-key": "admin",
-      "auth.aksk.secret-key": "password"},
+    "authConfig": {"auth.type": "AK/SK", "auth.ak_sk.access_key": "admin",
+      "auth.ak_sk.secret_key": "password"},
     "properties": {"uri": "http://rest-fusion.pf-infra.svc.cluster.local:8181",
       "io-impl": "org.apache.iceberg.aws.s3.S3FileIO", "s3.path-style-access": "true"},
     "tableProperties": {}}'
 ```
 
 The admin credentials are the chart's `olakeUI.initUser.adminUser` (default `admin` / `password`).
+Both calls must answer `"code":200`. Fusion tests the connection while registering; if the second
+call returns an error (for example "Unable to load credentials"), no catalog was created. Check with
+`curl -s -b /tmp/fusion.cookies -H 'X-Request-Source: Web' http://localhost:1630/api/ams/v1/catalogs`:
+the list must contain `bench_fusion` before you go on.
 
 ### 6. Build the image and load it into Kind
 
 ```shell
 docker pull olakego/fusion-spark:latest
-./mvnw -Pskip-dashboard-build,pf-benchmark -DskipTests clean package -pl tools/pf-benchmark
+./mvnw -Pskip-dashboard-build,pf-benchmark -Drat.skip=true -DskipTests clean package -pl tools/pf-benchmark
 docker build -t olakego/fusion-pf-benchmark:local tools/pf-benchmark
 kind load docker-image olakego/fusion-pf-benchmark:local --name pf-benchmark
 ```
@@ -174,7 +178,9 @@ optimizer pod (`kubectl -n olake get deploy olake-fusion-optimizer -o jsonpath='
 oneoff() {  # oneoff <job name> <mode> <arm>
   JOB_NAME=$1 MODE=$2 ARM=$3 IMAGE=olakego/fusion-pf-benchmark:local \
     envsubst < tools/pf-benchmark/k8s/one-off-job.yaml | kubectl apply -f -
-  kubectl -n pf-benchmark wait --for=condition=complete --timeout=30m job/$1
+  # wait until the Job completes or fails (kubectl wait alone keeps waiting after a failure)
+  until kubectl -n pf-benchmark get job/$1 -o jsonpath='{.status.conditions[*].type}' \
+      | grep -qE 'Complete|Failed'; do sleep 10; done
   kubectl -n pf-benchmark logs job/$1 | grep -v 'Picked up'
 }
 oneoff load-spark --load spark
@@ -213,6 +219,16 @@ pfb() {
 ```shell
 pfb --check
 ```
+
+Or with a time limit: set `run.duration` (for example `3h`) in both config files and start it so it
+survives your SSH session (put the step 9 commands in a file, here `~/pf-step9.sh`):
+
+```shell
+nohup bash -c 'source ~/pf-step9.sh; pfb --run --out ~/pf-bm-reports/run-1' > ~/pf-run.log 2>&1 &
+```
+
+`--run` does `--check`, waits `run.duration`, then does step 12 by itself. If that process dies
+before the deadline, the run keeps going until you run `--stop`.
 
 On a difference it exits 1 and lists every key with both values, for example
 `spark.executor.memory: fusion=1g, spark=2g`; fix the config (or the manifest) and run it again.
@@ -310,6 +326,7 @@ Copy `config/benchmark.properties.example` to `benchmark.properties` and fill it
 | Key | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `run.id` | yes | | Names the run |
+| `run.duration` | for `--run` | | Time limit of a run started with `--run`: a number and `s`, `m`, `h` or `d`, for example `3h` |
 | `table.name` | no | `tpch.lineitem` | Table name in both catalogs |
 | `input.location` | yes | | Prefix of the prepared inputs |
 | `results.location` | yes | | `s3://<bucket>/results/<run-id>/` |
@@ -386,6 +403,7 @@ io.olake.fusion.benchmark.Main` with the credentials exported).
 | `--load --arm A` | Creates the table and loads S0; logs "S0 exists already" and exits 0 if S0 is there | Input or catalog error |
 | `--ingestion --arm A` | Applies the next prepared set as one commit; loads S0 first only before the run has started | "no set k+1 prepared", "table missing mid-run; start a new run", commit failed after retries |
 | `--check` | Compares the compaction resources; starts the CronJobs and query pods when they match | Any resource differs, or the optimizer's Deployment or ConfigMap is missing |
+| `--run --out DIR` | `--check`, then waits `run.duration`, then `--stop --out DIR` | As `--check`, then as `--stop`; an invalid `run.duration` |
 | `--compaction --arm spark` | Repeats the resource check, then `rewrite_data_files` with Iceberg defaults on Spark in Kubernetes client mode; adds a row to `compactions-spark.csv` | The resources differ or the driver JVM's `-Xmx` is not `compaction.spark.driver.memory` (no row), the rewrite failed (a `FAILED` row), or S0 missing |
 | `--compaction --arm fusion` | Sets the Fusion-arm properties once | S0 missing |
 | `--query --arm A` | Long-lived: Q1 at every `query.cron` firing; the Fusion pod also records Fusion's Runs | S0 missing at start (Kubernetes restarts the pod) |

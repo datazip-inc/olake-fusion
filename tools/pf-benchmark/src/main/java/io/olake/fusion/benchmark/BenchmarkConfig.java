@@ -70,6 +70,10 @@ public final class BenchmarkConfig {
         checkCron(entry.getKey(), entry.getValue());
       }
     }
+    String duration = properties.get("run.duration");
+    if (duration != null && !duration.isEmpty()) {
+      RunDuration.parse(duration);
+    }
     return new BenchmarkConfig(properties);
   }
 

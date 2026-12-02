@@ -37,6 +37,8 @@
              Spark build as the Fusion optimizer's executors (D-14). -->
         <scala.version>2.12.18</scala.version>
         <scala.binary.version>2.12</scala.binary.version>
+        <!-- the image's Spark ships Parquet 1.13.1, the version Iceberg 1.7.2 is built with -->
+        <parquet.version>1.13.1</parquet.version>
     </properties>
 
     <dependencies>
@@ -118,6 +120,11 @@
             <classifier>tests</classifier>
             <scope>test</scope>
         </dependency>
+        <!-- Iceberg's Parquet writer needs parquet-avro, which Spark does not ship -->
+        <dependency>
+            <groupId>org.apache.parquet</groupId>
+            <artifactId>parquet-avro</artifactId>
+        </dependency>
     </dependencies>
 
     <build>
@@ -137,6 +144,18 @@
                             <includeScope>runtime</includeScope>
                             <!-- Spark, Scala, Hadoop and the libraries Spark ships (Jackson, Parquet, logging, AWS SDK bundle) come from the image's /opt/spark/jars, so no two versions mix -->
                             <excludeGroupIds>org.apache.spark,org.scala-lang,org.scala-lang.modules,org.apache.hadoop,com.fasterxml.jackson.core,com.fasterxml.jackson.module,com.fasterxml.jackson.datatype,org.json4s,org.apache.parquet,org.apache.logging.log4j,org.slf4j,software.amazon.awssdk</excludeGroupIds>
+                            <outputDirectory>${project.build.directory}/lib</outputDirectory>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <!-- the one Parquet jar the image's Spark lacks -->
+                        <id>copy-parquet-avro</id>
+                        <goals>
+                            <goal>copy-dependencies</goal>
+                        </goals>
+                        <phase>package</phase>
+                        <configuration>
+                            <includeArtifactIds>parquet-avro</includeArtifactIds>
                             <outputDirectory>${project.build.directory}/lib</outputDirectory>
                         </configuration>
                     </execution>

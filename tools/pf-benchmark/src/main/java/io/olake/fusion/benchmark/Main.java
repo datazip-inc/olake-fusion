@@ -27,6 +27,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -42,6 +44,7 @@ import java.util.Map;
  * --stop --out DIR                   end the run, download results (R10)
  * --rollback                         both arms back to S0 (R11)
  * --check                            compare compaction resources, then start the CronJobs (R14)
+ * --run --out DIR                    --check, wait run.duration, then --stop --out DIR (R15)
  * --config FILE                      default: $PF_CONFIG or /etc/pf-benchmark/benchmark.properties
  * </pre>
  *
@@ -77,8 +80,8 @@ public final class Main {
       String mode = args.get("mode");
       if (mode == null) {
         throw new BenchmarkException(
-            "Missing mode: --load, --ingestion, --compaction, --query, --stop, --rollback or"
-                + " --check");
+            "Missing mode: --load, --ingestion, --compaction, --query, --stop, --rollback,"
+                + " --check or --run");
       }
       switch (mode) {
         case "load":
@@ -103,6 +106,11 @@ public final class Main {
         case "check":
           ResourceCheckMode.checkAndStart(env.config());
           return true;
+        case "run":
+          if (!args.containsKey("out")) {
+            throw new BenchmarkException("--run needs --out DIR");
+          }
+          return timedRun(env, Path.of(args.get("out")));
         default:
           throw new BenchmarkException("Unknown mode --" + mode);
       }
@@ -138,6 +146,28 @@ public final class Main {
             Long.parseLong(config.get("fusion.target-size-bytes", "536870912"))));
     LOG.info("{}: Fusion arm optimizing properties set", env.tableId());
     return true;
+  }
+
+  /**
+   * R15: starts the run like --check, waits run.duration, then stops it like --stop. The run keeps
+   * going if this process dies before the deadline; --stop then ends it by hand.
+   */
+  private static boolean timedRun(BenchmarkEnv env, Path outDir) throws InterruptedException {
+    Duration duration = RunDuration.parse(env.config().require("run.duration"));
+    ResourceCheckMode.checkAndStart(env.config());
+    Instant deadline = Instant.now().plus(duration);
+    LOG.info("Run {} started; stops at {} ({})", env.config().get("run.id"), deadline, duration);
+    while (Instant.now().isBefore(deadline)) {
+      Duration left = Duration.between(Instant.now(), deadline);
+      Thread.sleep(Math.min(left.toMillis(), Duration.ofMinutes(30).toMillis()));
+      if (Instant.now().isBefore(deadline)) {
+        LOG.info(
+            "Run {}: {} left",
+            env.config().get("run.id"),
+            Duration.between(Instant.now(), deadline));
+      }
+    }
+    return StopMode.run(env, outDir);
   }
 
   private static void rollback(BenchmarkEnv env) {
@@ -181,6 +211,7 @@ public final class Main {
         case "--stop":
         case "--rollback":
         case "--check":
+        case "--run":
           if (parsed.containsKey("mode")) {
             throw new BenchmarkException("Only one mode per invocation");
           }
