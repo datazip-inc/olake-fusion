@@ -30,6 +30,7 @@ import io.olake.fusion.config.Configurations;
 import io.olake.fusion.exception.AlreadyExistsException;
 import io.olake.fusion.exception.IllegalMetadataException;
 import io.olake.fusion.exception.ObjectNotExistsException;
+import io.olake.fusion.gcp.GcpCredentials;
 import io.olake.fusion.server.FusionManagementConf;
 import io.olake.fusion.server.persistence.PersistentBase;
 import io.olake.fusion.server.persistence.mapper.CatalogMetaMapper;
@@ -228,6 +229,8 @@ public class DefaultCatalogManager extends PersistentBase implements CatalogMana
           });
 
       disposeCatalog(catalogName);
+      // drop the catalog's GCP credentials and key file, if it had any
+      GcpCredentials.forget(catalogName);
     } catch (Throwable t) {
       String catalogType = existing == null ? null : existing.getMetadata().getCatalogType();
       Telemetry.getInstance().trackFailure(Command.DROP_CATALOG, catalogType, t);
@@ -239,15 +242,28 @@ public class DefaultCatalogManager extends PersistentBase implements CatalogMana
   public void updateCatalog(CatalogMeta catalogMeta) {
     boolean updated = false;
     try {
-      ServerCatalog catalog = getServerCatalog(catalogMeta.getCatalogName());
-      validateCatalogUpdate(catalog.getMetadata(), catalogMeta);
+      String catalogName = catalogMeta.getCatalogName();
+      // validate against the stored metadata without loading the catalog: a catalog whose stored
+      // settings no longer work (e.g. missing or invalid credentials) must still be fixable
+      CatalogMeta existingMeta =
+          getCatalogMetaOptional(catalogName)
+              .orElseThrow(() -> new ObjectNotExistsException("Catalog " + catalogName));
+      validateCatalogUpdate(existingMeta, catalogMeta);
       CatalogBuilder.checkSupported(catalogMeta);
       CatalogMeta copy = catalogMeta.deepCopy();
       fillCatalogProperties(copy);
       validateCatalogConnection(copy);
 
-      catalog.updateMetadata(catalogMeta);
-      metaCache.invalidate(catalogMeta.getCatalogName());
+      ServerCatalog catalog = serverCatalogMap.get(catalogName);
+      if (catalog != null) {
+        catalog.updateMetadata(catalogMeta);
+        metaCache.invalidate(catalogName);
+      } else {
+        // the stored settings could not be loaded: persist the new ones and build from them
+        doAs(CatalogMetaMapper.class, mapper -> mapper.updateCatalog(catalogMeta));
+        metaCache.invalidate(catalogName);
+        getServerCatalog(catalogName);
+      }
       LOG.info("Update catalog metadata: {}", catalogMeta.getCatalogName());
       updated = true;
     } catch (Throwable t) {
