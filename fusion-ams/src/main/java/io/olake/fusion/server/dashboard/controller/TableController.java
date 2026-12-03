@@ -28,6 +28,7 @@ import io.olake.fusion.api.CatalogMeta;
 import io.olake.fusion.api.OptimizingService;
 import io.olake.fusion.client.OptimizingClientPools;
 import io.olake.fusion.config.Configurations;
+import io.olake.fusion.gcp.GcpCredentials;
 import io.olake.fusion.process.ProcessStatus;
 import io.olake.fusion.server.catalog.CatalogManager;
 import io.olake.fusion.server.catalog.ServerCatalog;
@@ -37,6 +38,7 @@ import io.olake.fusion.server.dashboard.model.TableOperation;
 import io.olake.fusion.server.dashboard.response.OkResponse;
 import io.olake.fusion.server.dashboard.response.PageResult;
 import io.olake.fusion.server.dashboard.utils.AmsUtil;
+import io.olake.fusion.server.dashboard.utils.DesensitizationUtil;
 import io.olake.fusion.server.optimizing.OptimizingStatus;
 import io.olake.fusion.server.persistence.TableRuntimeMeta;
 import io.olake.fusion.server.process.TableProcessMeta;
@@ -410,8 +412,27 @@ public class TableController {
    * @param ctx - context for handling the request and response
    */
   public void getCatalogs(Context ctx) {
-    List<CatalogMeta> catalogs = catalogManager.listCatalogMetas();
+    List<CatalogMeta> catalogs =
+        catalogManager.listCatalogMetas().stream()
+            .map(TableController::withMaskedGcpKey)
+            .collect(Collectors.toList());
     ctx.json(OkResponse.of(catalogs));
+  }
+
+  /** Returns the catalog with its GCP service account key, if any, masked. */
+  private static CatalogMeta withMaskedGcpKey(CatalogMeta meta) {
+    if (meta.getCatalogProperties() == null
+        || !meta.getCatalogProperties().containsKey(GcpCredentials.SERVICE_ACCOUNT_JSON)) {
+      return meta;
+    }
+    CatalogMeta masked = meta.deepCopy();
+    masked
+        .getCatalogProperties()
+        .put(
+            GcpCredentials.SERVICE_ACCOUNT_JSON,
+            DesensitizationUtil.desensitize(
+                masked.getCatalogProperties().get(GcpCredentials.SERVICE_ACCOUNT_JSON)));
+    return masked;
   }
 
   public void getTableTags(Context ctx) {

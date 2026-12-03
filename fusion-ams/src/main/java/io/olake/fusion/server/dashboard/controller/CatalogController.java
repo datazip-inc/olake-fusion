@@ -41,6 +41,7 @@ import io.javalin.http.Context;
 import io.olake.fusion.TableFormat;
 import io.olake.fusion.api.CatalogMeta;
 import io.olake.fusion.exception.AlreadyExistsException;
+import io.olake.fusion.gcp.GcpCredentials;
 import io.olake.fusion.properties.CatalogMetaProperties;
 import io.olake.fusion.server.catalog.CatalogManager;
 import io.olake.fusion.server.dashboard.model.CatalogRegisterInfo;
@@ -317,9 +318,32 @@ public class CatalogController {
               DesensitizationUtil.desensitize(
                   info.getAuthConfig().get(AUTH_CONFIGS_KEY_SECRET_KEY)));
     }
+    if (info.getProperties().containsKey(GcpCredentials.SERVICE_ACCOUNT_JSON)) {
+      info.getProperties()
+          .put(
+              GcpCredentials.SERVICE_ACCOUNT_JSON,
+              DesensitizationUtil.desensitize(
+                  info.getProperties().get(GcpCredentials.SERVICE_ACCOUNT_JSON)));
+    }
+  }
+
+  /**
+   * Keeps a catalog's stored GCP service account key when an update sends it back masked or empty,
+   * i.e. the user edited other settings without re-entering the key.
+   */
+  private void keepStoredGcpKey(CatalogRegisterInfo newInfo, CatalogMeta oldCatalogMeta) {
+    String oldKey = oldCatalogMeta.getCatalogProperties().get(GcpCredentials.SERVICE_ACCOUNT_JSON);
+    if (oldKey == null) {
+      return;
+    }
+    String newKey = newInfo.getProperties().get(GcpCredentials.SERVICE_ACCOUNT_JSON);
+    if (newKey == null || newKey.trim().isEmpty() || DesensitizationUtil.isDesensitized(newKey)) {
+      newInfo.getProperties().put(GcpCredentials.SERVICE_ACCOUNT_JSON, oldKey);
+    }
   }
 
   private void unMaskSensitiveData(CatalogRegisterInfo newInfo, CatalogMeta oldCatalogMeta) {
+    keepStoredGcpKey(newInfo, oldCatalogMeta);
     if (newInfo.getAuthConfig().containsKey(AUTH_CONFIGS_KEY_SECRET_KEY)) {
       Object secretKey = newInfo.getAuthConfig().get(AUTH_CONFIGS_KEY_SECRET_KEY);
       if (DesensitizationUtil.isDesensitized(secretKey)) {
