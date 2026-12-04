@@ -161,9 +161,9 @@ public final class Contract {
     public static final String SNAPSHOT_ID = "snapshotId";
     public static final String COMMIT_TIME = "commitTime";
 
-    // Health score: table details and overview.
-    public static final String TABLE_SUMMARY = "tableSummary";
-    public static final String HEALTH_SCORE = "healthScore";
+    // Health section of the table details.
+    public static final String HEALTH = "health";
+    public static final String SCORE = "score";
 
     // Terminal.
     public static final String SQL = "sql";

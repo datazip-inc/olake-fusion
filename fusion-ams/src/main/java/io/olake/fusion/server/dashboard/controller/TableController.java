@@ -37,6 +37,7 @@ import io.olake.fusion.server.dashboard.model.TableOperation;
 import io.olake.fusion.server.dashboard.response.OkResponse;
 import io.olake.fusion.server.dashboard.response.PageResult;
 import io.olake.fusion.server.dashboard.utils.AmsUtil;
+import io.olake.fusion.server.dashboard.utils.HealthInfoUtil;
 import io.olake.fusion.server.optimizing.OptimizingStatus;
 import io.olake.fusion.server.persistence.TableRuntimeMeta;
 import io.olake.fusion.server.process.TableProcessMeta;
@@ -126,14 +127,14 @@ public class TableController {
         }
         io.olake.fusion.table.TableSummary summary = tableRuntimeMeta.getTableSummary();
         if (summary != null) {
-          tableSummary.setHealthScore(summary.getHealthScore());
-          tableSummary.setSmallFileScore(summary.getSmallFileScore());
-          tableSummary.setEqualityDeleteScore(summary.getEqualityDeleteScore());
-          tableSummary.setPositionalDeleteScore(summary.getPositionalDeleteScore());
+          serverTableMeta.setHealth(HealthInfoUtil.toInfo(summary.getHealth()));
         }
       }
     } else {
       tableSummary.setOptimizingStatus(OptimizingStatus.IDLE.name());
+    }
+    if (serverTableMeta.getHealth() == null) {
+      serverTableMeta.setHealth(HealthInfoUtil.toInfo(null));
     }
     ctx.json(OkResponse.of(serverTableMeta));
   }

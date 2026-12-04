@@ -1,0 +1,151 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * Modified by Datazip Inc. in 2026
+ */
+
+package io.olake.fusion.table;
+
+import org.apache.iceberg.ContentFile;
+import org.apache.iceberg.FileContent;
+
+/**
+ * Counts of a table's live files at the checked snapshot, part of {@link TableHealth}, with the
+ * size limits data files were sorted by. The health checks are worked out from them, the APIs show
+ * them, and the next check adds on to them from the files new snapshots added and removed.
+ */
+public class HealthCounts {
+  // the size limits data files were sorted by, in bytes
+  private long targetSize;
+  private long fragmentSize;
+  private long minTargetSize;
+
+  private long dataFiles;
+  private long dataSize;
+  private long records;
+  // data files at fragment size or less, and their bytes
+  private long fragmentFiles;
+  private long fragmentBytes;
+  // data files above fragment size but below the minimum target size, and their bytes
+  private long undersizedFiles;
+  private long undersizedBytes;
+  private long equalityDeleteFiles;
+  private long equalityDeleteRecords;
+  private long positionDeleteFiles;
+  private long positionDeleteRecords;
+  // snapshots past the keep time that snapshot expiry would remove
+  private long expiredSnapshots;
+
+  public HealthCounts() {}
+
+  public HealthCounts(long targetSize, long fragmentSize, long minTargetSize) {
+    this.targetSize = targetSize;
+    this.fragmentSize = fragmentSize;
+    this.minTargetSize = minTargetSize;
+  }
+
+  /**
+   * Adds (sign 1) or removes (sign -1) one file. A data file counts as a fragment, an undersized
+   * file or neither by its size.
+   */
+  public void add(ContentFile<?> file, int sign) {
+    long fileRecords = sign * file.recordCount();
+    if (file.content() == FileContent.EQUALITY_DELETES) {
+      equalityDeleteFiles += sign;
+      equalityDeleteRecords += fileRecords;
+    } else if (file.content() == FileContent.POSITION_DELETES) {
+      positionDeleteFiles += sign;
+      positionDeleteRecords += fileRecords;
+    } else {
+      long size = file.fileSizeInBytes();
+      dataFiles += sign;
+      dataSize += sign * size;
+      records += fileRecords;
+      if (size <= fragmentSize) {
+        fragmentFiles += sign;
+        fragmentBytes += sign * size;
+      } else if (size <= minTargetSize) {
+        undersizedFiles += sign;
+        undersizedBytes += sign * size;
+      }
+    }
+  }
+
+  public long getTargetSize() {
+    return targetSize;
+  }
+
+  public long getFragmentSize() {
+    return fragmentSize;
+  }
+
+  public long getMinTargetSize() {
+    return minTargetSize;
+  }
+
+  public long getDataFiles() {
+    return dataFiles;
+  }
+
+  public long getDataSize() {
+    return dataSize;
+  }
+
+  public long getRecords() {
+    return records;
+  }
+
+  public long getFragmentFiles() {
+    return fragmentFiles;
+  }
+
+  public long getFragmentBytes() {
+    return fragmentBytes;
+  }
+
+  public long getUndersizedFiles() {
+    return undersizedFiles;
+  }
+
+  public long getUndersizedBytes() {
+    return undersizedBytes;
+  }
+
+  public long getEqualityDeleteFiles() {
+    return equalityDeleteFiles;
+  }
+
+  public long getEqualityDeleteRecords() {
+    return equalityDeleteRecords;
+  }
+
+  public long getPositionDeleteFiles() {
+    return positionDeleteFiles;
+  }
+
+  public long getPositionDeleteRecords() {
+    return positionDeleteRecords;
+  }
+
+  public long getExpiredSnapshots() {
+    return expiredSnapshots;
+  }
+
+  public void setExpiredSnapshots(long expiredSnapshots) {
+    this.expiredSnapshots = expiredSnapshots;
+  }
+}

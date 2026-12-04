@@ -305,10 +305,11 @@ public final class Fusion {
     }
   }
 
-  /** Health score from the table details (table summary). */
+  /** Health score from the health section of the table details; -1 until the first check. */
   public long healthScore(String database, String table) {
     JsonNode details = get(String.format(ApiPaths.TABLE_DETAILS, (Object[]) ids(database, table)));
-    return Json.number(Json.required(details, Fields.TABLE_SUMMARY), Fields.HEALTH_SCORE);
+    JsonNode health = Json.required(details, Fields.HEALTH);
+    return Json.required(health, Fields.SCORE).isNull() ? -1 : Json.number(health, Fields.SCORE);
   }
 
   // Optimizing processes
