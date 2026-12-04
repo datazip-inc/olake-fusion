@@ -20,6 +20,8 @@
 
 package io.olake.fusion.server.health;
 
+import io.olake.fusion.table.TableHealth;
+
 /** Status values of a table's health and of one check. */
 public final class HealthStatus {
   // table
@@ -35,6 +37,11 @@ public final class HealthStatus {
   public static final int WARNING_SCORE = 50;
 
   private HealthStatus() {}
+
+  /** A table's status from its stored health; NOT_DETERMINED when not checked yet. */
+  public static String of(TableHealth health) {
+    return health == null ? NOT_DETERMINED : health.getStatus();
+  }
 
   /** Table status from its score, and whether any check is Critical. */
   public static String ofScore(int score, boolean anyCriticalCheck) {

@@ -53,6 +53,7 @@ import io.olake.fusion.server.dashboard.controller.VersionController;
 import io.olake.fusion.server.dashboard.response.ErrorResponse;
 import io.olake.fusion.server.resource.OptimizerManager;
 import io.olake.fusion.server.table.TableManager;
+import io.olake.fusion.server.table.TableRuntimeProvider;
 import io.olake.fusion.server.terminal.TerminalManager;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
 import org.slf4j.Logger;
@@ -107,7 +108,8 @@ public class DashboardServer {
     this.terminalController = new TerminalController(terminalManager);
     this.versionController = new VersionController();
     OverviewManager manager = new OverviewManager(serviceConfig);
-    this.overviewController = new OverviewController(manager);
+    TableRuntimeProvider tableRuntimeProvider = new TableRuntimeProvider(ams::getTableService);
+    this.overviewController = new OverviewController(manager, tableRuntimeProvider, catalogManager);
     APITokenManager apiTokenManager = new APITokenManager();
     this.apiTokenController = new ApiTokenController(apiTokenManager);
     this.logController = new LogController();

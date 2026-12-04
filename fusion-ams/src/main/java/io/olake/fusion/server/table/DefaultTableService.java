@@ -230,6 +230,12 @@ public class DefaultTableService extends PersistentBase implements TableService 
     return tableRuntimeMap.get(tableId);
   }
 
+  @Override
+  public List<TableRuntime> listRuntimes() {
+    checkStarted();
+    return new ArrayList<>(tableRuntimeMap.values());
+  }
+
   @VisibleForTesting
   public void setRuntime(TableRuntime tableRuntime) {
     checkStarted();

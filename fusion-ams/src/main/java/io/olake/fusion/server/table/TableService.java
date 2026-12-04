@@ -24,6 +24,8 @@ import io.olake.fusion.FusionTable;
 import io.olake.fusion.ServerTableIdentifier;
 import io.olake.fusion.TableRuntime;
 
+import java.util.List;
+
 public interface TableService extends TableRuntimeHandler {
 
   void addHandlerChain(RuntimeHandlerChain handler);
@@ -33,6 +35,9 @@ public interface TableService extends TableRuntimeHandler {
   void dispose();
 
   TableRuntime getRuntime(Long tableId);
+
+  /** Every table runtime held in memory. */
+  List<TableRuntime> listRuntimes();
 
   default boolean contains(Long tableId) {
     return getRuntime(tableId) != null;

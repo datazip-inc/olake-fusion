@@ -20,8 +20,10 @@
 
 package io.olake.fusion.server.dashboard.utils;
 
+import io.olake.fusion.server.dashboard.model.OverviewSummary;
 import io.olake.fusion.server.health.HealthCheckType;
 import io.olake.fusion.server.health.HealthStatus;
+import io.olake.fusion.server.table.DefaultTableRuntime;
 import io.olake.fusion.table.HealthCheckResult;
 import io.olake.fusion.table.HealthCounts;
 import io.olake.fusion.table.TableHealth;
@@ -32,9 +34,14 @@ import java.math.RoundingMode;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
-/** Turns a stored {@link TableHealth} into the API's health section, with a reason per check. */
+/**
+ * Turns stored health into the APIs' health responses: the health section with a reason per check
+ * (APIs 3 and 6) and the lake summary (API 1).
+ */
 public final class HealthInfoUtil {
   private HealthInfoUtil() {}
 
@@ -53,6 +60,28 @@ public final class HealthInfoUtil {
         health.getCheckedAt(),
         health.getChecks().stream().map(c -> toCheck(c, health)).collect(Collectors.toList()),
         metrics(health.getCounts()));
+  }
+
+  /** Tables per health tier, with optimizing off, and the oldest check among the tables. */
+  public static OverviewSummary.Health summary(List<DefaultTableRuntime> tables) {
+    Map<String, Long> byStatus =
+        tables.stream()
+            .collect(
+                Collectors.groupingBy(
+                    t -> HealthStatus.of(t.getTableHealth()), Collectors.counting()));
+    Long oldestCheck =
+        tables.stream()
+            .map(DefaultTableRuntime::getTableHealth)
+            .filter(Objects::nonNull)
+            .map(TableHealth::getCheckedAt)
+            .min(Comparator.naturalOrder())
+            .orElse(null);
+    return new OverviewSummary.Health(
+        byStatus.getOrDefault(HealthStatus.HEALTHY, 0L),
+        byStatus.getOrDefault(HealthStatus.WARNING, 0L),
+        byStatus.getOrDefault(HealthStatus.CRITICAL, 0L),
+        tables.stream().filter(t -> !t.getOptimizingConfig().isEnabled()).count(),
+        oldestCheck);
   }
 
   /**
