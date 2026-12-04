@@ -284,6 +284,17 @@ public class DefaultTableRuntime extends AbstractTableRuntime implements TableRu
     return store().getTableSummary().getHealth();
   }
 
+  /**
+   * Size of the table's live data files: from the last health check, or from the table summary
+   * until the table is checked.
+   */
+  public long getDataSize() {
+    TableHealth health = getTableHealth();
+    return health != null
+        ? health.getCounts().getDataSize()
+        : store().getTableSummary().getTotalFileSize();
+  }
+
   /** Stores a new health result; the health score metric follows it. */
   public void setTableHealth(TableHealth health) {
     store().begin().updateTableSummary(summary -> summary.setHealth(health)).commit();
