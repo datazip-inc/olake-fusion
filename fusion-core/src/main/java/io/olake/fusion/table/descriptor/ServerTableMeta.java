@@ -38,6 +38,7 @@ public class ServerTableMeta {
   private Map<String, Object> changeMetrics;
   private Map<String, Object> baseMetrics;
   private TableSummary tableSummary;
+  private TableHealthInfo health;
   private String baseLocation;
   private String filter;
   private long createTime;
@@ -210,5 +211,13 @@ public class ServerTableMeta {
         .add("properties", properties)
         .add("comment", comment)
         .toString();
+  }
+
+  public TableHealthInfo getHealth() {
+    return health;
+  }
+
+  public void setHealth(TableHealthInfo health) {
+    this.health = health;
   }
 }

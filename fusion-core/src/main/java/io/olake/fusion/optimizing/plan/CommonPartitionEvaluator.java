@@ -22,7 +22,6 @@ package io.olake.fusion.optimizing.plan;
 
 import io.olake.fusion.ServerTableIdentifier;
 import io.olake.fusion.config.OptimizingConfig;
-import io.olake.fusion.optimizing.HealthScoreInfo;
 import io.olake.fusion.optimizing.OptimizingType;
 import io.olake.fusion.optimizing.evaluation.MetadataBasedEvaluationEvent;
 import io.olake.fusion.utils.CronUtils;
@@ -455,63 +454,6 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
     // Interval trigger should still require some pending input to avoid empty major process.
     int dataFileCount = fragmentFileCount + getSegmentFileCount();
     return dataFileCount > 1 || anyDeleteExist();
-  }
-
-  @Override
-  public HealthScoreInfo getHealthScore() {
-    long dataFilesSize = getFragmentFileSize() + getSegmentFileSize();
-    long dataFiles = getFragmentFileCount() + getSegmentFileCount();
-    long dataRecords = getFragmentFileRecords() + getSegmentFileRecords();
-
-    double averageDataFileSize = dataFiles > 0 ? (double) dataFilesSize / dataFiles : 0;
-    double eqDeleteRatio = getNormalizedRatio(equalityDeleteFileRecords, dataRecords);
-    double posDeleteRatio = getNormalizedRatio(posDeleteFileRecords, dataRecords);
-
-    double tablePenaltyFactor = getTablePenaltyFactor(dataFiles, dataFilesSize);
-
-    int smallFileScore =
-        (int)
-            Math.ceil(
-                40 - tablePenaltyFactor * 40 * getSmallFilePenaltyFactor(averageDataFileSize));
-    int eqDeleteScore =
-        (int) Math.ceil(40 - tablePenaltyFactor * 40 * getEqDeletePenaltyFactor(eqDeleteRatio));
-    int posDeleteScore =
-        (int) Math.ceil(20 - tablePenaltyFactor * 20 * getPosDeletePenaltyFactor(posDeleteRatio));
-
-    return new HealthScoreInfo(smallFileScore, eqDeleteScore, posDeleteScore);
-  }
-
-  private double getEqDeletePenaltyFactor(double eqDeleteRatio) {
-    double eqDeleteRatioThreshold = config.getMajorDuplicateRatio();
-    return getNormalizedRatio(eqDeleteRatio, eqDeleteRatioThreshold);
-  }
-
-  private double getPosDeletePenaltyFactor(double posDeleteRatio) {
-    double posDeleteRatioThreshold = config.getMajorDuplicateRatio() * 2;
-    return getNormalizedRatio(posDeleteRatio, posDeleteRatioThreshold);
-  }
-
-  private double getSmallFilePenaltyFactor(double averageDataFileSize) {
-    return 1 - getNormalizedRatio(averageDataFileSize, minTargetSize);
-  }
-
-  private double getTablePenaltyFactor(long dataFiles, long dataFilesSize) {
-    // if the number of table files is less than or equal to 1,
-    // there is no penalty, i.e., the table is considered to be perfectly healthy
-    if (dataFiles <= 1) {
-      return 0;
-    }
-    // The small table has very little impact on performance,
-    // so there is only a small penalty
-    return getNormalizedRatio(dataFiles, config.getMinorLeastFileCount())
-        * getNormalizedRatio(dataFilesSize, minTargetSize);
-  }
-
-  private double getNormalizedRatio(double numerator, double denominator) {
-    if (denominator <= 0) {
-      return 0;
-    }
-    return Math.min(numerator, denominator) / denominator;
   }
 
   @Override

@@ -86,7 +86,7 @@ List endpoints take `page` (default 1) and `pageSize` (default 20) and return `P
 
 | Method + suffix | Handler | Returns | OLake-UI |
 | --- | --- | --- | --- |
-| `GET /details` | `getTableDetail` | `ServerTableMeta`; its `tableSummary` gets `optimizingStatus`, `healthScore`, `smallFileScore`, `equalityDeleteScore`, `positionalDeleteScore` from the table runtime | yes |
+| `GET /details` | `getTableDetail` | `ServerTableMeta`; its `tableSummary` gets `optimizingStatus` from the table runtime; `health` is API 3 | yes |
 | `GET /optimizing-processes?type=&status=` | `getOptimizingProcesses` | `PageResult<OptimizingProcessInfo>` (Runs). `type` is `MINOR`/`MAJOR`/`FULL` (Lite/Medium/Full), `status` a `ProcessStatus` name | yes |
 | `GET /optimizing-types` | `getOptimizingTypes` | map `OptimizingType` name to display value | |
 | `GET /optimizing-processes/{processId}/tasks` | `getOptimizingProcessTasks` | `PageResult<OptimizingTaskInfo>` | |

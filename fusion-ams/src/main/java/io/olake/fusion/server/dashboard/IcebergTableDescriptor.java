@@ -797,6 +797,7 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
       return null;
     }
     return new AMSColumnInfo.Builder()
+        .fieldId(field.fieldId())
         .field(field.name())
         .type(field.type().toString())
         .required(field.isRequired())

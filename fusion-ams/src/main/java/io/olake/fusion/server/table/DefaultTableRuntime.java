@@ -47,6 +47,7 @@ import io.olake.fusion.server.table.cleanup.TableRuntimeCleanupState;
 import io.olake.fusion.server.utils.IcebergTableUtil;
 import io.olake.fusion.server.utils.SnowflakeIdGenerator;
 import io.olake.fusion.table.StateKey;
+import io.olake.fusion.table.TableHealth;
 import io.olake.fusion.table.TableRuntimeStore;
 import io.olake.fusion.utils.ExceptionUtil;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Lists;
@@ -106,6 +107,7 @@ public class DefaultTableRuntime extends AbstractTableRuntime implements TableRu
     this.orphanFilesCleaningMetrics =
         new TableOrphanFilesCleaningMetrics(store.getTableIdentifier());
     this.tableSummaryMetrics = new TableSummaryMetrics(store.getTableIdentifier());
+    this.tableSummaryMetrics.refreshHealth(getTableHealth());
   }
 
   public void recover(OptimizingProcess optimizingProcess) {
@@ -264,28 +266,28 @@ public class DefaultTableRuntime extends AbstractTableRuntime implements TableRu
         .commit();
   }
 
-  /** Returns the snapshot the stored health score was calculated on, -1 if not calculated. */
-  public long getHealthScoreSnapshotId() {
-    return store().getTableSummary().getHealthScoreSnapshotId();
-  }
-
-  /** Stores the table summary along with the snapshot it was calculated on. */
-  public void setTableSummary(
-      AbstractOptimizingEvaluator.PendingInput tableSummary, long snapshotId) {
+  /** Stores the table summary: file totals and the table summary metrics. */
+  public void setTableSummary(AbstractOptimizingEvaluator.PendingInput tableSummary) {
     store()
         .begin()
         .updateTableSummary(
             summary -> {
-              summary.setHealthScore(tableSummary.getHealthScore());
-              summary.setSmallFileScore(tableSummary.getSmallFileScore());
-              summary.setEqualityDeleteScore(tableSummary.getEqualityDeleteScore());
-              summary.setPositionalDeleteScore(tableSummary.getPositionalDeleteScore());
               summary.setTotalFileCount(tableSummary.getTotalFileCount());
               summary.setTotalFileSize(tableSummary.getTotalFileSize());
-              summary.setHealthScoreSnapshotId(snapshotId);
             })
         .commit();
     tableSummaryMetrics.refresh(tableSummary);
+  }
+
+  /** Returns the latest health result, null when the table has not been checked yet. */
+  public TableHealth getTableHealth() {
+    return store().getTableSummary().getHealth();
+  }
+
+  /** Stores a new health result; the health score metric follows it. */
+  public void setTableHealth(TableHealth health) {
+    store().begin().updateTableSummary(summary -> summary.setHealth(health)).commit();
+    tableSummaryMetrics.refreshHealth(health);
   }
 
   public DefaultTableRuntime refresh(FusionTable table) {

@@ -103,7 +103,8 @@ Statuses are `OptimizingStatus` codes (`IDLE` 700, `PENDING` 600, `PLANNING` 500
 | `completeProcess(success)` | `OptimizingQueue` and `recover` | On success only, advances `lastOptimizedSnapshotId`, `lastOptimizingType`; always sets the per-type last time to the plan time; status → IDLE. |
 | `recover(process)` | `OptimizingQueue` at startup | Re-attaches a running process; requires a processing status and the same `process_id`. |
 | `refresh(table)` | `TableRuntimeRefreshExecutor`, `OptimizingQueue` | Replaces `table_config` with current table properties, updates the group (closing the running process if the group changed), and refreshes current snapshot ids when `self-optimizing.enabled` is true. |
-| `setTableSummary(summary, snapshotId)` | `TableHealthScoreExecutor` | Writes health scores and file counts to `table_summary` only, and refreshes `TableSummaryMetrics`. |
+| `setTableSummary(pendingInput)` | `TableHealthScoreExecutor` | Writes the file totals to `table_summary` only, and refreshes `TableSummaryMetrics`. |
+| `setTableHealth(health)` | `TableHealthScoreExecutor` | Stores the health result in `table_summary.health`, and moves the `table_summary_health_score` metric. |
 | `setPendingInput`, `optimizingNotNecessary` | no caller in `fusion-ams/src/main` | Update `pending_input` (and IDLE → PENDING), or mark the current snapshot as optimized while IDLE. |
 
 `appendDriverLogEntry` hands the entry to `optimizing.LogWriter`, which appends it to `$LOG_DIR/<processId>/driver.log` (default `/mnt/amoro-logs/compaction`); it never throws.

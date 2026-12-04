@@ -23,8 +23,7 @@ package io.olake.fusion.server.scheduler.inline;
 import io.olake.fusion.FusionTable;
 import io.olake.fusion.TableFormat;
 import io.olake.fusion.TableRuntime;
-import io.olake.fusion.iceberg.Constants;
-import io.olake.fusion.optimizing.plan.AbstractOptimizingEvaluator;
+import io.olake.fusion.server.health.TableHealthCalculator;
 import io.olake.fusion.server.scheduler.PeriodicTableScheduler;
 import io.olake.fusion.server.table.DefaultTableRuntime;
 import io.olake.fusion.server.table.TableService;
@@ -32,17 +31,24 @@ import io.olake.fusion.server.utils.Command;
 import io.olake.fusion.server.utils.IcebergTableUtil;
 import io.olake.fusion.server.utils.Telemetry;
 import io.olake.fusion.table.BasicTableSnapshot;
+import io.olake.fusion.table.TableHealth;
+import org.apache.iceberg.Snapshot;
+
+import java.util.concurrent.TimeUnit;
 
 /**
- * Calculates the health score of Iceberg tables on its own schedule and threads. A failure here
- * never affects any of the happy paths.
+ * Checks the health of Iceberg tables on its own schedule and threads. A failure here never affects
+ * any of the happy paths.
  *
- * <p>The score is stored in the table summary together with the snapshot it was calculated on, and
- * is calculated again only once the table's current snapshot changes.
- *
- * <p>TODO: Store timestamp when the last healthscore was calculated.
+ * <p>Every Iceberg table is checked, whether optimizing is on or off. The result is stored in the
+ * table summary with the snapshot it was checked on, and is worked out again once the table's
+ * current snapshot changes, or once a day so that time-based checks (snapshot buildup) stay
+ * current.
  */
 public class TableHealthScoreExecutor extends PeriodicTableScheduler {
+
+  /** A table whose snapshot has not changed is checked again after this long. */
+  static final long RECHECK_INTERVAL_MS = TimeUnit.DAYS.toMillis(1);
 
   private final long interval;
 
@@ -51,8 +57,6 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     this.interval = interval;
   }
 
-  // Iceberg tables only. Whether optimizing is enabled is checked on each run instead.
-  // So a table enabled later needs no rescheduling.
   @Override
   protected boolean enabled(TableRuntime tableRuntime) {
     return tableRuntime instanceof DefaultTableRuntime
@@ -73,31 +77,53 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   @Override
   public void execute(TableRuntime tableRuntime) {
     try {
-      DefaultTableRuntime runtime = (DefaultTableRuntime) tableRuntime;
-      if (!runtime.getOptimizingConfig().isEnabled()) {
-        return;
-      }
-
-      // loaded fresh, so a snapshot committed since the table's last refresh is scored too
-      FusionTable table = loadTable(tableRuntime);
-      long snapshotId = IcebergTableUtil.getSnapshotId(table.table(), false);
-      // nothing to score without a snapshot, nor when this snapshot is scored already
-      if (snapshotId == Constants.INVALID_SNAPSHOT_ID
-          || snapshotId == runtime.getHealthScoreSnapshotId()) {
-        return;
-      }
-
-      // the score covers every partition, the limit only caps the ones picked for optimizing
-      AbstractOptimizingEvaluator.PendingInput pendingInput =
-          IcebergTableUtil.createOptimizingEvaluator(
-                  runtime, table, new BasicTableSnapshot(snapshotId), Integer.MAX_VALUE)
-              .getPendingInput();
-      runtime.setTableSummary(pendingInput, snapshotId);
+      check((DefaultTableRuntime) tableRuntime, false);
     } catch (Throwable t) {
-      logger.warn(
-          "Failed to calculate health score for table {}", tableRuntime.getTableIdentifier(), t);
+      logger.warn("Failed to check health of table {}", tableRuntime.getTableIdentifier(), t);
       Telemetry.getInstance()
           .trackFailure(Command.EVALUATE_TABLE_HEALTH, errorSource(tableRuntime), t);
     }
+  }
+
+  /**
+   * Checks one table and stores the result.
+   *
+   * @param force check even when the snapshot is unchanged and the last check is recent
+   * @return the stored health, or null when the table has no snapshot yet
+   */
+  public TableHealth check(DefaultTableRuntime runtime, boolean force) {
+    // loaded fresh, so a snapshot committed since the table's last refresh is checked too
+    FusionTable table = loadTable(runtime);
+    Snapshot snapshot = table.table().currentSnapshot();
+    if (snapshot == null) {
+      return null;
+    }
+    long snapshotId = snapshot.snapshotId();
+    long now = System.currentTimeMillis();
+
+    TableHealth last = runtime.getTableHealth();
+    if (!force
+        && last != null
+        && last.getSnapshotId() == snapshotId
+        && now - last.getCheckedAt() < RECHECK_INTERVAL_MS) {
+      return last;
+    }
+    // pending input for the table summary metrics, only used while optimizing is on: worked out
+    // when the health is, so on the same snapshot
+    if (runtime.getOptimizingConfig().isEnabled()) {
+      runtime.setTableSummary(
+          IcebergTableUtil.createOptimizingEvaluator(
+                  runtime, table, new BasicTableSnapshot(snapshotId), Integer.MAX_VALUE)
+              .getPendingInput());
+    }
+    TableHealth health =
+        TableHealthCalculator.calculate(
+            table.table(),
+            snapshot,
+            runtime.getOptimizingConfig(),
+            TimeUnit.MINUTES.toMillis(runtime.getTableConfiguration().getSnapshotTTLMinutes()),
+            now);
+    runtime.setTableHealth(health);
+    return health;
   }
 }

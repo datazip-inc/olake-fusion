@@ -23,7 +23,6 @@ package io.olake.fusion.optimizing.plan;
 import io.olake.fusion.FusionTable;
 import io.olake.fusion.ServerTableIdentifier;
 import io.olake.fusion.config.OptimizingConfig;
-import io.olake.fusion.optimizing.HealthScoreInfo;
 import io.olake.fusion.optimizing.OptimizingType;
 import io.olake.fusion.optimizing.RewriteFilesInput;
 import io.olake.fusion.optimizing.RewriteStageTask;
@@ -198,11 +197,6 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
 
   protected interface TaskSplitter {
     List<SplitTask> splitTasks(int targetTaskCount);
-  }
-
-  @Override
-  public HealthScoreInfo getHealthScore() {
-    return evaluator.getHealthScore();
   }
 
   @Override

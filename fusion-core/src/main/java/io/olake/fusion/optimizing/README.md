@@ -48,7 +48,6 @@ The `OUTPUT_DIR` key in `TaskProperties` is a leftover that nothing in main code
 | `MetricsSummary` | Input/output file counts, sizes and records of a task or a whole process; keys such as `input-data-files(rewrite)`, `output-data-files`. Jackson `@JsonIgnoreProperties(ignoreUnknown = true)`. | `RewriteStageTask`, `OptimizingQueue.getSummary`, dashboard |
 | `OptimizingTaskSummary` | Small string map built by the executor (`data_file_cnt`, `eq_delete_file_cnt`, `executor_duration`, ...). | `AbstractRewriteFilesExecutor.resolverSummary` |
 | `TableRuntimeOptimizingState` | JSON state of a table runtime: current and last-optimized snapshot ids, last Minor/Major/Full time, `lastOptimizingType` (stored as a String). | `DefaultTableRuntime` (`OPTIMIZING_STATE_KEY`) |
-| `HealthScoreInfo` | Three per-partition scores: small file (max 40), equality delete (max 40), position delete (max 20). | `CommonPartitionEvaluator.getHealthScore`, `PendingInput` |
 | `OptimizingCommitterFactory` | Committer contract. Not used by the Iceberg commit path, which is `UnKeyedTableCommit` in `fusion-ams`. | none |
 
 ## How it works
