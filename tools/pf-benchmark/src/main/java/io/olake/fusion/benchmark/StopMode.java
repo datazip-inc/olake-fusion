@@ -30,18 +30,23 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Supplier;
 
 /** --stop --out: ends the run and hands over its results (R10). */
 final class StopMode {
   private static final Logger LOG = LoggerFactory.getLogger(StopMode.class);
-  private static final String RUNNING_JOB_PODS =
+  private static final String ACTIVE_JOB_PODS =
       "{range .items[*]}{.metadata.labels.job-name},{.metadata.labels.component},"
           + "{.status.startTime}{\"\\n\"}{end}";
+
+  private static final long FUSION_WAIT_STEP_MS = 5000;
 
   private StopMode() {}
 
@@ -49,39 +54,29 @@ final class StopMode {
   static boolean run(BenchmarkEnv env, Path outDir) throws InterruptedException {
     BenchmarkConfig config = env.config();
     Kubectl kubectl = new Kubectl(config.get("kubernetes.namespace", "pf-benchmark"));
-    long timeoutMs = Long.parseLong(config.get("stop.timeout-seconds", "10")) * 1000;
+    long timeoutMs = config.getLong("stop.timeout-seconds", 10) * 1000;
 
     // jobs already running keep going (orphaned); the query pods stop with their Deployments
     kubectl.run("delete", "cronjob", "-l", Kubectl.SELECTOR, "--cascade=orphan");
     kubectl.run("delete", "deployment", "-l", Kubectl.SELECTOR, "--wait=false");
     env.table(Arm.FUSION).ifPresent(StopTables::disableFusion);
 
-    List<String> running = runningJobPods(kubectl);
+    List<String> running = activeJobPods(kubectl);
     long deadline = System.currentTimeMillis() + timeoutMs;
     while (!running.isEmpty() && System.currentTimeMillis() < deadline) {
       Thread.sleep(1000);
-      running = runningJobPods(kubectl);
+      running = activeJobPods(kubectl);
     }
     List<String> deleted = new ArrayList<>();
     for (String pod : running) {
       String[] fields = pod.split(",", -1);
       kubectl.run("delete", "job", fields[0], "--wait=false");
       deleted.add(fields[0]);
-      if ("compaction".equals(fields[1])) {
-        env.compactions(Arm.SPARK)
-            .append(
-                CsvRows.compaction(
-                    new CompactionRow(
-                        Arm.SPARK.id(),
-                        fields[2].isEmpty() ? Instant.now() : Instant.parse(fields[2]),
-                        Instant.now(),
-                        "FAILED",
-                        null,
-                        null,
-                        null)));
-      }
+      failedCompactionRow(pod, Instant.now())
+          .ifPresent(row -> env.compactions(Arm.SPARK).append(CsvRows.compaction(row)));
     }
 
+    recordFusionRuns(env);
     ResultsMerger.merge(env.io(), env.runDir());
     Map<String, Integer> setsApplied = new HashMap<>();
     for (Arm arm : Arm.values()) {
@@ -109,16 +104,72 @@ final class StopMode {
     return deleted.isEmpty();
   }
 
-  private static List<String> runningJobPods(Kubectl kubectl) {
+  /**
+   * Records the Fusion Runs that ended after the query pod's last poll, including a Run closed by
+   * disabling optimization (R10). Best effort: without Fusion, the stop still completes.
+   */
+  private static void recordFusionRuns(BenchmarkEnv env) throws InterruptedException {
+    BenchmarkConfig config = env.config();
+    try {
+      FusionApi fusion = FusionApi.fromEnv(config);
+      String catalog = config.require("fusion.catalog");
+      FusionPoller poller = new FusionPoller(env);
+      finishFusionRuns(
+          () -> fusion.optimizingProcesses(catalog, env.tableId()),
+          poller::poll,
+          Duration.ofSeconds(config.getLong("stop.fusion-timeout-seconds", 120)),
+          Thread::sleep);
+    } catch (BenchmarkException e) {
+      LOG.warn(
+          "Final Fusion poll failed ({}); Fusion Runs after the last query firing are missing",
+          e.getMessage());
+    }
+  }
+
+  /** The FAILED row for a deleted Spark compaction job pod ("job,component,startTime"). */
+  static Optional<CompactionRow> failedCompactionRow(String podLine, Instant now) {
+    String[] fields = podLine.split(",", -1);
+    if (!"compaction".equals(fields[1])) {
+      return Optional.empty();
+    }
+    if (fields[2].isEmpty()) {
+      // the pod never started: no compaction ran, so there is no run to record
+      return Optional.empty();
+    }
+    return Optional.of(
+        new CompactionRow(
+            Arm.SPARK.id(), Instant.parse(fields[2]), now, "FAILED", null, null, null));
+  }
+
+  /** Waits for an unfinished Fusion Run to end, then records the Fusion Runs once (R10). */
+  static void finishFusionRuns(
+      Supplier<String> processesJson, Runnable poll, Duration timeout, Sleeper sleeper)
+      throws InterruptedException {
+    long waited = 0;
+    while (waited < timeout.toMillis() && FusionRunRows.hasUnfinished(processesJson.get())) {
+      long step = Math.min(FUSION_WAIT_STEP_MS, timeout.toMillis() - waited);
+      sleeper.sleep(step);
+      waited += step;
+    }
+    poll.run();
+  }
+
+  /** Thread.sleep, replaceable in tests. */
+  interface Sleeper {
+    void sleep(long millis) throws InterruptedException;
+  }
+
+  private static List<String> activeJobPods(Kubectl kubectl) {
     return Kubectl.lines(
         kubectl.run(
             "get",
             "pods",
             "-l",
             Kubectl.SELECTOR + ",component in (ingestion,compaction)",
-            "--field-selector=status.phase=Running",
+            // every job pod not yet finished, including Pending ones that would start later
+            "--field-selector=status.phase!=Succeeded,status.phase!=Failed",
             "-o",
-            "jsonpath=" + RUNNING_JOB_PODS));
+            "jsonpath=" + ACTIVE_JOB_PODS));
   }
 
   private static void write(FileIO io, String path, String text) {

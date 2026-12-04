@@ -53,8 +53,8 @@ Pick the check that proves the behaviour (`CLAUDE.md` section 5, "Pick the optim
 
 - Server behaviour (scheduling, commit, REST, config, persistence): server from source on a
   throwaway database, driven through the API; check the log, Postgres and MinIO.
-- Optimizer-side code: package the module, swap the jar into `dist/src/main/amoro-bin/lib/`, start a
-  local optimizer, compact a real table, compare rows and files before and after.
+- Optimizer-side code: run a local optimizer from the compiled classes (`make debug-optimizer`,
+  `CLAUDE.md` section 5), compact a real table, compare rows and files before and after.
 - Integration tests that `architecture.md` section 8 requires for this change: run each with
   `make integration-test TEST_ONLY=<Class#method>` and record the result. Others only if the
   developer asks.

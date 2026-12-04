@@ -213,6 +213,8 @@ else
 
     unmarked=()
     while read -r file; do
+      # same exceptions as .github/workflows/modification-header-check.yml
+      case "$(basename "$file")" in LICENSE | LICENSE-* | NOTICE | NOTICE-*) continue ;; esac
       [[ -f "$file" ]] || continue
       head -40 "$file" | grep -qE 'Licensed to the Apache Software Foundation|Apache License|SPDX-License-Identifier' || continue
       head -40 "$file" | grep -qE 'Modified by Datazip Inc\. in [0-9]{4}' || unmarked+=("$file")

@@ -125,6 +125,23 @@ class TestCdcSetApplier {
     assertEquals("rf3 set 1", row(table, 1L, 1).getField("l_comment"));
   }
 
+  @Test
+  void commitsWhenRewriteLandsBetweenScanAndCommit() {
+    HadoopCatalog catalog = catalog(dir.resolve("warehouse"));
+    createS0Table(catalog, ID);
+    Table ingestionView = catalog.loadTable(ID);
+
+    // a compaction commits after the set read the current rows and before the row delta commits
+    CdcSetApplier.apply(
+        ingestionView, 1, set(dir, 1, SET1_RF1, SET1_RF3), () -> rewriteAll(catalog.loadTable(ID)));
+
+    Table table = catalog.loadTable(ID);
+    assertEquals("1", table.currentSnapshot().summary().get(SnapshotKeys.SET_NUMBER));
+    assertEquals(S0_ROWS.size() + SET1_RF1.size(), rows(table).size());
+    assertEquals(1, count(rows(table), 1L, 1));
+    assertEquals("rf3 set 1", row(table, 1L, 1).getField("l_comment"));
+  }
+
   private static long count(List<Record> rows, long orderKey, int lineNumber) {
     return rows.stream()
         .filter(r -> r.getField("l_orderkey").equals(orderKey))

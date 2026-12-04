@@ -18,7 +18,7 @@ Levels follow `dev/sop/architecture.md` section 8: at least the levels each chan
 | Level | Where | Used for |
 | --- | --- | --- |
 | Unit | `<module>/src/test/...` | |
-| AMS service | `amoro-ams/src/test/...` (`AMSServiceTestBase`, `AMSTableTestBase`, ...) | |
+| AMS service | `fusion-ams/src/test/...` (`AMSServiceTestBase`, `AMSTableTestBase`, ...) | |
 | Integration | `integration-tests/` (`ItBase`) | |
 | Manual (stage 7, demo video) | Server from source / full stack | |
 

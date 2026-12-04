@@ -19,8 +19,8 @@ every change from it, `/fusion-pr-review` reviews against it, and the human revi
 
 | Process | Runs | Code |
 | --- | --- | --- |
-| Fusion server (AMS) | Container (Docker) or pod (Helm) | `amoro-ams` + `amoro-format-iceberg` + `amoro-common` |
-| Spark optimizer | Spark job on Kubernetes, image `olakego/fusion-spark` | `amoro-optimizer-spark` + `-common` + `amoro-format-iceberg` + `amoro-common` |
+| Fusion server (AMS) | Container (Docker) or pod (Helm) | `fusion-ams` + `fusion-core` |
+| Spark optimizer | Spark job on Kubernetes, image `olakego/fusion-spark` | `fusion-optimizer-spark` + `fusion-optimizer-common` + `fusion-core` |
 | Postgres | Fusion's own state: catalogs, table runtimes, processes, tasks | `postgres/migration/*.sql`, MyBatis mappers |
 | Catalog + object store | Iceberg metadata and data files (OLake writes the same tables) | Iceberg 1.7.2 APIs |
 | OLake-UI | Product UI and its Go backend; calls `/api/ams/v1/...` | Other repo |
@@ -55,20 +55,19 @@ Status changes and config changes reach other components through `RuntimeHandler
 ## 3. Module layering
 
 ```
-amoro-common            shared types, config (ConfigOptions), thrift API, exceptions, metrics API
-   ^
-amoro-format-iceberg    Iceberg logic: evaluators and planners (used by the server),
-   ^                    rewrite executors (used by the optimizer), TableProperties
+fusion-core             shared types, config (ConfigOptions), thrift API, exceptions, metrics API;
+   ^                    Iceberg logic: evaluators and planners (used by the server),
+   |                    rewrite executors (used by the optimizer), TableProperties
    |
-   +-- amoro-ams                       server only: scheduling, runtime, persistence, REST
-   +-- amoro-optimizer-common/-spark   optimizer only
+   +-- fusion-ams                                  server only: scheduling, runtime, persistence, REST
+   +-- fusion-optimizer-common/-spark/-standalone  optimizer only
 ```
 
-- Dependencies point down only. The optimizer never depends on `amoro-ams`; shared code that both
-  need goes in `amoro-format-iceberg` or `amoro-common`.
+- Dependencies point down only. The optimizer never depends on `fusion-ams`; shared code that both
+  need goes in `fusion-core`.
 - Code that runs in the optimizer must work with an older and a newer server (thrift fields and
   task properties optional, never repurposed).
-- Do not add code to out-of-scope modules (mixed formats, Hive, Paimon, Hudi, Flink, `amoro-web`).
+- Do not add code to out-of-scope modules (mixed formats, Hive, Paimon, Hudi, Flink, `fusion-web`).
   Where shared code switches on `TableFormat`, change the Iceberg branch only.
 
 ## 4. Where each kind of change goes
@@ -78,16 +77,16 @@ Follow the named existing example; do not build a parallel mechanism.
 | Change | Where | Follow | Also update |
 | --- | --- | --- | --- |
 | REST endpoint | Controller in `server/dashboard/controller/`; route in `DashboardServer.apiGroup()` | `TableController#getTableDetail`: read path params from `Context`, return `ctx.json(OkResponse.of(...))`; throw typed exceptions, which `DashboardServer.handleException` maps to `ErrorResponse` | `integration-tests` `Contract.ApiPaths`; grep OLake-UI callers |
-| Server config key | `ConfigOptions.key(...)` in `AmoroManagementConf`, validation in `AmoroManagementConfValidator` | Existing options there | `dist/src/main/amoro-bin/conf/config.yaml`, `local-test/config.yaml`; env override is `AMS_` + key with `-` as `__` (`ConfigHelpers.convertConfigurationKeys`); OLake-Helm and OLake-UI compose |
-| Table property | Constant and default in `TableProperties` (`amoro-format-iceberg`); parsed in `TableConfigurations.parseTableConfig` into `TableConfiguration` / `OptimizingConfig` | The `self-optimizing.*.trigger.cron` properties | React to changes in `handleConfigChanged`; OLake-UI `mapper.go` if users set it |
+| Server config key | `ConfigOptions.key(...)` in `FusionManagementConf`, validation in `FusionManagementConfValidator` | Existing options there | `dist/src/main/fusion-bin/conf/config.yaml`, `local-test/config.yaml`; env override is `AMS_` + key with `-` as `__` (`ConfigHelpers.convertConfigurationKeys`); OLake-Helm and OLake-UI compose |
+| Table property | Constant and default in `TableProperties` (`fusion-core`); parsed in `TableConfigurations.parseTableConfig` into `TableConfiguration` / `OptimizingConfig` | The `self-optimizing.*.trigger.cron` properties | React to changes in `handleConfigChanged`; OLake-UI `mapper.go` if users set it |
 | Periodic per-table job | Subclass of `PeriodicTableScheduler`, registered in `InlineTableExecutors.setup` | `TableHealthScoreExecutor` | Enable flag, interval and pool size as config keys |
 | Reacting to table events | A `RuntimeHandlerChain` handler | `DefaultOptimizingService`'s handler | - |
 | Persisted state | MyBatis annotation mapper in `server/persistence/mapper/`; access through `PersistentBase` (`doAs`, `getAs`, `doAsTransaction`) | `TableRuntimeMapper` | Schema in a new `postgres/migration/V<n>__*.sql` registered in `SchemaMigrator` |
-| When or what to compact | `IcebergOptimizerEvaluator`, `CommonPartitionEvaluator`, `IcebergOptimizingPlanner`, `IcebergPartitionPlan` | Existing evaluator rules | Planner tests in `amoro-format-iceberg` |
-| How files are rewritten | `IcebergRewriteExecutor` / `AbstractRewriteFilesExecutor` (runs in the optimizer) | Existing executor | Rebuild the optimizer jar to test (`CLAUDE.md` section 5) |
+| When or what to compact | `IcebergOptimizerEvaluator`, `CommonPartitionEvaluator`, `IcebergOptimizingPlanner`, `IcebergPartitionPlan` | Existing evaluator rules | Planner tests in `fusion-core` |
+| How files are rewritten | `IcebergRewriteExecutor` / `AbstractRewriteFilesExecutor` (runs in the optimizer) | Existing executor | Test with a local optimizer from the compiled classes (`make debug-optimizer`, `CLAUDE.md` section 5) |
 | Server-optimizer data | `amoro_optimizing_service.thrift`, `TaskProperties` | Existing optional fields | Both directions of version skew |
 | Metrics | `MetricDefine` registered through `MetricRegistry` | `TableOptimizingMetrics`, `AmsServiceMetrics` | Grafana dashboards in `grafana/` if they use it |
-| Errors | Exception types in `amoro-common` `org.apache.amoro.exception` (`ObjectNotExistsException`, `ForbiddenException`, `AmoroRuntimeException`, ...) | - | - |
+| Errors | Exception types in `fusion-core` `io.olake.fusion.exception` (`ObjectNotExistsException`, `ForbiddenException`, `FusionRuntimeException`, ...) | - | - |
 
 ## 5. Coding rules
 
@@ -186,7 +185,7 @@ Also:
 | Level | Where | Runs in CI | Database |
 | --- | --- | --- | --- |
 | Unit | `<module>/src/test` | Core CI (`mvn install`) | none |
-| AMS service | `amoro-ams/src/test` (`AMSServiceTestBase`, `AMSTableTestBase`, `ExecutorTestBase`) | Core CI | Derby (migrations do not run) |
+| AMS service | `fusion-ams/src/test` (`AMSServiceTestBase`, `AMSTableTestBase`, `ExecutorTestBase`) | Core CI | Derby (migrations do not run) |
 | Integration | `integration-tests/` (`ItBase`, `Contract`, `FusionIT`, `CompactionLifecycleIT`) | `integration-tests.yml`, real stack: Postgres, MinIO, Spark optimizer on Kind, OLake fixtures | Postgres |
 
 The minimum each kind of change needs. A change that fits several rows needs all of them.
@@ -198,7 +197,7 @@ The minimum each kind of change needs. A change that fits several rows needs all
 | REST endpoint or response field used by OLake-UI | - | Required (controller) | Required: update `Contract` and assert the field |
 | Persistence with portable SQL (mapper) | - | Required | - |
 | Postgres-specific SQL or a schema migration | - | Not enough (Derby) | Required, or a runtime check on Postgres recorded in `verify.md` |
-| Rewrite executor or commit semantics (rows, deletes, conflicts with OLake writes) | Required (`amoro-format-iceberg`) | - | Required, `CompactionLifecycleIT` style |
+| Rewrite executor or commit semantics (rows, deletes, conflicts with OLake writes) | Required (`fusion-core`) | - | Required, `CompactionLifecycleIT` style |
 | Server config key or env var | Required (parsing, defaults) | - | When it changes deployment: required, via `integration-tests/docker/fusion-config.overlay.yaml` |
 | Server-optimizer compatibility (thrift, task properties) | Required (old and new field sets) | - | Version skew is checked manually in stage 7 |
 

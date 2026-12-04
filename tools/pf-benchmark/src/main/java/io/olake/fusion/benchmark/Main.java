@@ -143,7 +143,7 @@ public final class Main {
             emptyToNull(config.get("fusion.minor.cron")),
             emptyToNull(config.get("fusion.major.cron")),
             emptyToNull(config.get("fusion.full.cron")),
-            Long.parseLong(config.get("fusion.target-size-bytes", "536870912"))));
+            config.getLong("fusion.target-size-bytes", 536870912L)));
     LOG.info("{}: Fusion arm optimizing properties set", env.tableId());
     return true;
   }

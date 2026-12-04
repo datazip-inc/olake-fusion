@@ -41,10 +41,10 @@ the same PR.
 
 ## 3. Server and optimizer
 
-- **The optimizer runs other jars.** Code in rewrite executors (`amoro-format-iceberg`) and
-  `amoro-optimizer-*` runs in the Spark optimizer on Kubernetes, possibly an older or newer image
+- **The optimizer runs other jars.** Code in rewrite executors (`fusion-core`) and
+  `fusion-optimizer/fusion-optimizer-*` runs in the Spark optimizer on Kubernetes, possibly an older or newer image
   than the server during a rollout. Anything sent between them over thrift
-  (`amoro-common/src/main/thrift/`) or in task properties must stay compatible both ways: add
+  (`fusion-core/src/main/thrift/`) or in task properties must stay compatible both ways: add
   optional fields, never repurpose or remove them.
 - **Tasks can be retried and can time out.** An optimizer task may run twice, run on a different
   executor after a crash, or complete after the server gave up on it. Task completion must be
@@ -54,7 +54,7 @@ the same PR.
 
 ## 4. Persistence (Postgres)
 
-- **Schema changes are migrations.** Add `amoro-ams/src/main/resources/postgres/migration/V<n>__<name>.sql`
+- **Schema changes are migrations.** Add `fusion-ams/src/main/resources/postgres/migration/V<n>__<name>.sql`
   and register it in `SchemaMigrator.MIGRATIONS`. Scripts are idempotent (`IF NOT EXISTS`), never
   edited after they ship, have no down migration, and no `COMMIT`/`ROLLBACK`. See the
   `SchemaMigrator` Javadoc.
@@ -70,7 +70,7 @@ the same PR.
 - **Terminal API.** OLake-UI writes table settings with `ALTER TABLE ... SET TBLPROPERTIES` through
   `/terminal/...`, then polls the logs. Changing its behaviour or timing affects table settings.
 - **Properties and config.** A new or renamed table property, catalog property, config key
-  (`config.yaml`, `AmoroManagementConf`) or env var must be checked against OLake-UI's
+  (`config.yaml`, `FusionManagementConf`) or env var must be checked against OLake-UI's
   `mapper.go` / `docker-compose-v1.yml` and OLake-Helm's `templates/fusion/`. Defaults must keep
   existing deployments working without edits.
 - **Units.** OLake-UI sends target file size in MB and writes `self-optimizing.target-size` in bytes.
@@ -96,7 +96,7 @@ the same PR.
 
 - Follow the surrounding code: package placement, naming, logging style, test framework (JUnit 4 or
   5, whichever the module and its neighbours use).
-- Out-of-scope modules (mixed formats, Hive, Paimon, Hudi, Flink optimizer, `amoro-web`) are not
+- Out-of-scope modules (mixed formats, Hive, Paimon, Hudi, Flink optimizer, `fusion-web`) are not
   changed unless the design doc says so. If shared code affects them, say so in one line.
 - Every modified file with the Apache header has `Modified by Datazip Inc. in <year>` within its
   first 40 lines. Format with `./mvnw -o -q spotless:apply -pl <module>`.

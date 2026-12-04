@@ -48,6 +48,10 @@ public final class BenchmarkConfig {
           "query.cron",
           "compaction.spark.cron");
 
+  /** Optional keys that must be positive whole numbers when set (E12). */
+  private static final List<String> POSITIVE_NUMBERS =
+      List.of("fusion.target-size-bytes", "stop.timeout-seconds", "stop.fusion-timeout-seconds");
+
   private static final CronParser UNIX_CRON =
       new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.UNIX));
 
@@ -68,6 +72,12 @@ public final class BenchmarkConfig {
     for (Map.Entry<String, String> entry : properties.entrySet()) {
       if (entry.getKey().endsWith(".cron") && !entry.getValue().isEmpty()) {
         checkCron(entry.getKey(), entry.getValue());
+      }
+    }
+    for (String key : POSITIVE_NUMBERS) {
+      String value = properties.get(key);
+      if (value != null && !value.isEmpty()) {
+        positiveLong(key, value);
       }
     }
     String duration = properties.get("run.duration");
@@ -99,6 +109,25 @@ public final class BenchmarkConfig {
   public String get(String key, String defaultValue) {
     String value = properties.get(key);
     return value == null || value.isEmpty() ? defaultValue : value;
+  }
+
+  /** A positive whole number, or the default when the key is not set. */
+  public long getLong(String key, long defaultValue) {
+    String value = get(key);
+    return value == null || value.isEmpty() ? defaultValue : positiveLong(key, value);
+  }
+
+  private static long positiveLong(String key, String value) {
+    try {
+      long number = Long.parseLong(value.trim());
+      if (number > 0) {
+        return number;
+      }
+    } catch (NumberFormatException e) {
+      // reported below with the key
+    }
+    throw new BenchmarkException(
+        "Invalid value for " + key + ": '" + value + "' (a positive whole number)");
   }
 
   /** A key only some modes need; fails naming it when missing (E12). */

@@ -73,7 +73,7 @@ removes duplicates and applies the filter.
    a new REST field with no `Contract` update and integration assertion, or a migration tested only
    on Derby.
 10. **Architecture.** The change follows `dev/sop/architecture.md`: code in the right module and
-   layer (no optimizer dependency on `amoro-ams`), the existing mechanism for its kind of change
+   layer (no optimizer dependency on `fusion-ams`), the existing mechanism for its kind of change
    (section 4) instead of a parallel one, the coding rules of section 5, and minimal core change
    (section 6). A deviation is P1 when it breaks layering, duplicates a mechanism, or changes core
    logic that the design doc does not list under "Core changes" or that an extension point could
@@ -107,7 +107,7 @@ Drop, whatever the score:
 - refactoring of code the change did not touch;
 - quality opinions without a named principle or smell and a concrete better alternative;
 - behaviour the design doc explicitly asks for (raise it as a design question instead);
-- out-of-scope modules (mixed formats, Hive, Paimon, Hudi, Flink, `amoro-web`).
+- out-of-scope modules (mixed formats, Hive, Paimon, Hudi, Flink, `fusion-web`).
 
 ## Finding format
 

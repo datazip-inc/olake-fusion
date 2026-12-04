@@ -58,6 +58,11 @@ public final class CdcSetApplier {
 
   /** Commits the set and returns the new snapshot id. */
   public static long apply(Table table, int setNumber, CdcSet set) {
+    return apply(table, setNumber, set, () -> {});
+  }
+
+  /** As {@link #apply}, running {@code beforeCommit} between the scan and the commit (tests). */
+  static long apply(Table table, int setNumber, CdcSet set, Runnable beforeCommit) {
     table.refresh();
     Map<Long, Set<Integer>> keys = readKeys(set.rf3Keys());
     List<Record> current = currentRows(table, keys);
@@ -84,6 +89,7 @@ public final class CdcSetApplier {
           table.name() + ": writing set " + setNumber + " failed: " + e.getMessage());
     }
 
+    beforeCommit.run();
     RowDelta delta = table.newRowDelta();
     for (DataFile file : insertFiles) {
       delta.addRows(file);

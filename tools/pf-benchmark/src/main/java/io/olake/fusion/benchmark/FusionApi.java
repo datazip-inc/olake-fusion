@@ -20,6 +20,9 @@
 
 package io.olake.fusion.benchmark;
 
+import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.core.JsonProcessingException;
+import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.iceberg.catalog.TableIdentifier;
 
 import java.io.IOException;
@@ -34,6 +37,8 @@ import java.time.Duration;
 
 /** The Fusion REST calls the benchmark needs: login and the table's Runs (R12). */
 final class FusionApi {
+  private static final ObjectMapper MAPPER = new ObjectMapper();
+
   private final String baseUrl;
   private final String user;
   private final String password;
@@ -77,38 +82,87 @@ final class FusionApi {
     if (!loggedIn) {
       login();
     }
-    return call(request.header("X-Request-Source", "Web").timeout(Duration.ofSeconds(30)));
+    HttpRequest built =
+        request.header("X-Request-Source", "Web").timeout(Duration.ofSeconds(30)).build();
+    try {
+      return call(built);
+    } catch (SessionExpiredException e) {
+      // Fusion keeps sessions in memory: after a Fusion restart, log in again once
+      login();
+      return call(built);
+    }
   }
 
   private void login() {
+    loggedIn = false;
     String body = "{\"user\":\"" + json(user) + "\",\"password\":\"" + json(password) + "\"}";
-    call(
-        HttpRequest.newBuilder(URI.create(baseUrl + "/api/ams/v1/login"))
-            .header("X-Request-Source", "Web")
-            .header("Content-Type", "application/json")
-            .timeout(Duration.ofSeconds(30))
-            .POST(HttpRequest.BodyPublishers.ofString(body)));
+    try {
+      call(
+          HttpRequest.newBuilder(URI.create(baseUrl + "/api/ams/v1/login"))
+              .header("X-Request-Source", "Web")
+              .header("Content-Type", "application/json")
+              .timeout(Duration.ofSeconds(30))
+              .POST(HttpRequest.BodyPublishers.ofString(body))
+              .build());
+    } catch (SessionExpiredException e) {
+      throw new BenchmarkException("Fusion login failed: " + e.getMessage());
+    }
     loggedIn = true;
   }
 
-  private String call(HttpRequest.Builder request) {
-    HttpRequest built = request.build();
+  /**
+   * Fusion answers HTTP 200 for its own errors too, with the error in the body's "code"
+   * (DashboardServer.handleException): a body code other than 200 is a failure, 403 an expired
+   * session.
+   */
+  private String call(HttpRequest request) {
+    HttpResponse<String> response;
     try {
-      HttpResponse<String> response = http.send(built, HttpResponse.BodyHandlers.ofString());
-      if (response.statusCode() == 401 || response.statusCode() == 403) {
-        loggedIn = false;
-        throw new BenchmarkException("Fusion rejected the credentials (" + built.uri() + ")");
-      }
-      if (response.statusCode() != 200) {
-        throw new BenchmarkException(
-            "Fusion returned " + response.statusCode() + " for " + built.uri().getPath());
-      }
-      return response.body();
+      response = http.send(request, HttpResponse.BodyHandlers.ofString());
     } catch (IOException e) {
-      throw new BenchmarkException("Fusion call failed: " + built.uri() + ": " + describe(e));
+      throw new BenchmarkException("Fusion call failed: " + request.uri() + ": " + describe(e));
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new BenchmarkException("Fusion call interrupted: " + built.uri());
+      throw new BenchmarkException("Fusion call interrupted: " + request.uri());
+    }
+    if (response.statusCode() != 200) {
+      throw new BenchmarkException(
+          "Fusion returned HTTP " + response.statusCode() + " for " + request.uri().getPath());
+    }
+    JsonNode body = parse(response.body(), request);
+    int code = body.path("code").asInt(200);
+    if (code == 403) {
+      loggedIn = false;
+      throw new SessionExpiredException(body.path("message").asText());
+    }
+    if (code != 200) {
+      throw new BenchmarkException(
+          "Fusion error "
+              + code
+              + " for "
+              + request.uri().getPath()
+              + ": "
+              + body.path("message").asText());
+    }
+    return response.body();
+  }
+
+  private static JsonNode parse(String body, HttpRequest request) {
+    try {
+      return MAPPER.readTree(body);
+    } catch (JsonProcessingException e) {
+      throw new BenchmarkException(
+          "Fusion returned invalid JSON for "
+              + request.uri().getPath()
+              + ": "
+              + e.getOriginalMessage());
+    }
+  }
+
+  /** Fusion's "Please login first" (body code 403). */
+  private static final class SessionExpiredException extends BenchmarkException {
+    SessionExpiredException(String message) {
+      super(message);
     }
   }
 

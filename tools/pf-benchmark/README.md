@@ -202,12 +202,17 @@ copy of the config with local addresses:
   -Dmdep.outputFile=/tmp/pf-cp.txt -Dmdep.includeScope=runtime -pl tools/pf-benchmark
 kubectl -n pf-infra port-forward svc/rest-spark 18181:8181 >/dev/null 2>&1 &
 kubectl -n pf-infra port-forward svc/rest-fusion 18182:8181 >/dev/null 2>&1 &
+kubectl -n olake port-forward svc/olake-fusion-rest 1630:1630 >/dev/null 2>&1 &
+kubectl -n olake port-forward deploy/olake-fusion-optimizer 4040:4040 >/dev/null 2>&1 &
 sed -e 's#minio.pf-infra.svc.cluster.local:9000#localhost:9000#' \
+    -e 's#olake-fusion-rest.olake.svc.cluster.local:1630#localhost:1630#' \
+    -e 's#olake-fusion-optimizer.olake.svc.cluster.local:4040#localhost:4040#' \
     -e 's#rest-spark.pf-infra.svc.cluster.local:8181#localhost:18181#' \
     -e 's#rest-fusion.pf-infra.svc.cluster.local:8181#localhost:18182#' \
     /tmp/benchmark.properties > /tmp/benchmark-local.properties
 pfb() {
   AWS_ACCESS_KEY_ID=admin AWS_SECRET_ACCESS_KEY=password AWS_REGION=us-east-1 \
+  FUSION_USER=admin FUSION_PASSWORD=password \
   JDK_JAVA_OPTIONS='--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED' \
   java -cp "tools/pf-benchmark/target/classes:$(cat /tmp/pf-cp.txt)" \
     io.olake.fusion.benchmark.Main --config /tmp/benchmark-local.properties "$@"
@@ -344,7 +349,8 @@ Copy `config/benchmark.properties.example` to `benchmark.properties` and fill it
 | `compaction.spark.*` | yes | | Spark settings of the Spark arm's compaction (the prefix is replaced by `spark.`): Kubernetes client mode, image, and the resource keys, which must equal the optimizer's |
 | `query.spark.*` | no | `master=local[*]` | Spark settings of the query pods |
 | `kubernetes.namespace` | no | `pf-benchmark` | Namespace `--stop` works in |
-| `stop.timeout-seconds` | no | `10` | How long `--stop` waits for running jobs |
+| `stop.timeout-seconds` | no | `10` | How long `--stop` waits for job pods that have not finished (including ones still starting) before deleting them |
+| `stop.fusion-timeout-seconds` | no | `120` | How long `--stop` waits for a Fusion Run still in progress (it is closed when Fusion optimization is disabled) before recording the Fusion Runs a last time |
 
 The pods read credentials from the environment, never from the config file:
 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `FUSION_USER` and `FUSION_PASSWORD`.
@@ -390,7 +396,10 @@ io.olake.fusion.benchmark.Main` with the credentials exported).
    ```
 
    `--stop` deletes the CronJobs and query pods, disables Fusion optimization on the Fusion arm,
-   waits up to `stop.timeout-seconds` for running jobs and deletes the rest, merges the result files,
+   waits up to `stop.timeout-seconds` for job pods that have not finished and deletes the rest, waits
+   up to `stop.fusion-timeout-seconds` for an open Fusion Run to close and records the Fusion Runs a
+   last time (it needs `FUSION_USER`, `FUSION_PASSWORD` and reachable `fusion.url` /
+   `fusion.optimizer-ui-url`; otherwise it warns and goes on), merges the result files,
    writes the report, and copies `queries.csv`, `compactions.csv` and `report.txt` to `--out`. It
    exits 1 if it had to delete a job. The tables are kept.
 7. Optional: `--rollback` rolls both tables back to S0 and disables Fusion optimization. Run it only

@@ -44,15 +44,19 @@ public final class FusionRunRows {
     return rows;
   }
 
+  /** True when the JSON lists a Run that has not finished yet. */
+  static boolean hasUnfinished(String processesJson) {
+    for (JsonNode run : parse(processesJson).path("result").path("list")) {
+      if (run.path("finishTime").asLong() <= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Finished Runs with their ids, so their Spark jobs can be matched (R12). */
   static List<FusionRun> runs(String processesJson) {
-    JsonNode root;
-    try {
-      root = MAPPER.readTree(processesJson);
-    } catch (JsonProcessingException e) {
-      throw new BenchmarkException(
-          "Invalid Fusion optimizing-processes JSON: " + e.getOriginalMessage());
-    }
+    JsonNode root = parse(processesJson);
     List<FusionRun> runs = new ArrayList<>();
     for (JsonNode run : root.path("result").path("list")) {
       long finish = run.path("finishTime").asLong();
@@ -72,6 +76,15 @@ public final class FusionRunRows {
       runs.add(new FusionRun(run.path("processId").asLong(), row));
     }
     return runs;
+  }
+
+  private static JsonNode parse(String processesJson) {
+    try {
+      return MAPPER.readTree(processesJson);
+    } catch (JsonProcessingException e) {
+      throw new BenchmarkException(
+          "Invalid Fusion optimizing-processes JSON: " + e.getOriginalMessage());
+    }
   }
 
   /** A finished Fusion Run: its id and its row. */

@@ -58,4 +58,15 @@ class TestBenchmarkConfig {
         assertThrows(BenchmarkException.class, () -> BenchmarkConfig.parse(invalid));
     assertTrue(invalidError.getMessage().contains("query.cron"), invalidError.getMessage());
   }
+
+  @Test
+  void invalidNumberFailsNamingKey() {
+    for (String key : new String[] {"fusion.target-size-bytes", "stop.timeout-seconds"}) {
+      Map<String, String> invalid = valid();
+      invalid.put(key, "512MB");
+      BenchmarkException e =
+          assertThrows(BenchmarkException.class, () -> BenchmarkConfig.parse(invalid), key);
+      assertTrue(e.getMessage().contains(key), e.getMessage());
+    }
+  }
 }
