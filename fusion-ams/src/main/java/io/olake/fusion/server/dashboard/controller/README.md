@@ -88,6 +88,7 @@ List endpoints take `page` (default 1) and `pageSize` (default 20) and return `P
 | --- | --- | --- | --- |
 | `GET /details` | `getTableDetail` | `ServerTableMeta`; its `tableSummary` gets `optimizingStatus` from the table runtime; `health` is API 3 | yes |
 | `GET /optimizing-processes?type=&status=` | `getOptimizingProcesses` | `PageResult<OptimizingProcessInfo>` (Runs). `type` is `MINOR`/`MAJOR`/`FULL` (Lite/Medium/Full), `status` a `ProcessStatus` name | yes |
+| `POST /refresh` | `refreshTable` | API 6: refreshes the table's settings from its properties (`TableHealthScoreExecutor.refreshSettings`), checks its health (`checkAsync`, waits up to 10 s), then returns the same `ServerTableMeta` as `GET /details`. A check over 10 s keeps running; the response then has the previously stored `health` (older `checkedAt`) | call after saving settings, and for the refresh buttons |
 | `GET /optimizing-types` | `getOptimizingTypes` | map `OptimizingType` name to display value | |
 | `GET /optimizing-processes/{processId}/tasks` | `getOptimizingProcessTasks` | `PageResult<OptimizingTaskInfo>` | |
 | `POST /optimizing-processes/{processId}/cancel` | `cancelOptimizingProcess` | `ok()`; calls Thrift `OptimizingService.cancelProcess` | yes (forwarded) |

@@ -263,6 +263,9 @@ public class DashboardServer {
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/consumers",
                 tableController::getTableConsumerInfos);
             post(
+                "/catalogs/{catalog}/dbs/{db}/tables/{table}/refresh",
+                tableController::refreshTable);
+            post(
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/optimizing-processes/{processId}/cancel",
                 tableController::cancelOptimizingProcess);
           });

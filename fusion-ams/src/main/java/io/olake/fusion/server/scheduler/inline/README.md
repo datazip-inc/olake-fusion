@@ -112,6 +112,12 @@ after start. Per run: skip if optimization is off, if there is no snapshot, or i
 `setTableSummary(pendingInput, snapshotId)`. Errors are only logged as warnings. OLake-UI shows the
 score in its table list.
 
+`refreshSettings(runtime)` loads the table, reloads its metadata (a caching catalog can return an
+old copy) and calls `DefaultTableRuntime.refresh(table)`, the same refresh `TableRuntimeRefreshExecutor`
+does once a minute. API 6 (`POST …/{table}/refresh`) calls it before `checkAsync`, so a settings
+change saved just before shows in the tables list (API 2) at once and the check uses the current
+target size.
+
 ### Maintenance executors
 
 All load the table, call `TableMaintainers.create(amoroTable, tableRuntime)`, call one maintainer
