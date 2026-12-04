@@ -410,7 +410,7 @@ public class TableController {
   }
 
   /**
-   * get file list of some partition.
+   * get file list of some partition, or of the whole table when specId is left out.
    *
    * @param ctx - context for handling the request and response
    */
@@ -420,13 +420,26 @@ public class TableController {
     String table = ctx.pathParam("table");
     String partition = ctx.pathParam("partition");
 
-    Integer specId = ctx.queryParamAsClass("specId", Integer.class).getOrDefault(0);
+    // without specId the whole table is listed and partition is ignored
+    Integer specId = ctx.queryParamAsClass("specId", Integer.class).getOrDefault(null);
     Integer page = ctx.queryParamAsClass("page", Integer.class).getOrDefault(1);
     Integer pageSize = ctx.queryParamAsClass("pageSize", Integer.class).getOrDefault(20);
+    // optional sort=fileSize with order=asc|desc (default desc); left out keeps today's order
+    String sort = StringUtils.trimToNull(ctx.queryParam("sort"));
+    Preconditions.checkArgument(
+        sort == null || "fileSize".equals(sort), "sort must be fileSize: %s", sort);
+    String order = StringUtils.defaultIfBlank(ctx.queryParam("order"), "desc");
+    Preconditions.checkArgument(
+        "asc".equals(order) || "desc".equals(order), "order must be asc or desc: %s", order);
 
     List<PartitionFileBaseInfo> partitionFileBaseInfos =
         tableDescriptor.getTableFile(
             TableIdentifier.of(catalog, db, table).buildTableIdentifier(), partition, specId);
+    if (sort != null) {
+      Comparator<PartitionFileBaseInfo> bySize =
+          Comparator.comparingLong(PartitionFileBaseInfo::getFileSize);
+      partitionFileBaseInfos.sort("asc".equals(order) ? bySize : bySize.reversed());
+    }
     int offset = (page - 1) * pageSize;
     PageResult<PartitionFileBaseInfo> amsPageResult =
         PageResult.of(partitionFileBaseInfos, offset, pageSize);

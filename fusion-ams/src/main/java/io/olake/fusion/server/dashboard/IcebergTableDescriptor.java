@@ -690,14 +690,17 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
           if (table.snapshot(snapshotId) != null) {
             commitTime = table.snapshot(snapshotId).timestampMillis();
           }
-          return new PartitionFileBaseInfo(
-              String.valueOf(snapshotId),
-              dataFileType.name(),
-              commitTime,
-              partitionPath,
-              contentFile.specId(),
-              contentFile.path().toString(),
-              fileSize);
+          PartitionFileBaseInfo info =
+              new PartitionFileBaseInfo(
+                  String.valueOf(snapshotId),
+                  dataFileType.name(),
+                  commitTime,
+                  partitionPath,
+                  contentFile.specId(),
+                  contentFile.path().toString(),
+                  fileSize);
+          info.setRecords(contentFile.recordCount());
+          return info;
         });
   }
 
