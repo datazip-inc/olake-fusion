@@ -37,6 +37,7 @@ import io.olake.fusion.server.dashboard.response.OkResponse;
 import io.olake.fusion.server.dashboard.response.PageResult;
 import io.olake.fusion.server.dashboard.utils.AmsUtil;
 import io.olake.fusion.server.dashboard.utils.HealthInfoUtil;
+import io.olake.fusion.server.health.HealthHistoryStore;
 import io.olake.fusion.server.health.HealthStatus;
 import io.olake.fusion.server.optimizing.OptimizingStatus;
 import io.olake.fusion.server.persistence.TableRuntimeMeta;
@@ -79,6 +80,7 @@ import java.util.stream.Collectors;
 /** The controller that handles table requests. */
 public class TableController {
   private static final Logger LOG = LoggerFactory.getLogger(TableController.class);
+  private static final Set<Integer> HISTORY_DAYS = Set.of(1, 3, 7);
   private static final int MAX_PAGE_SIZE = 500;
 
   private final CatalogManager catalogManager;
@@ -210,6 +212,45 @@ public class TableController {
     }
 
     ctx.json(OkResponse.of(PageResult.of(result, total)));
+  }
+
+  /**
+   * The in-memory runtime of the table in the request path; ObjectNotExistsException (404) when
+   * Fusion does not have the table or has not synced it yet.
+   */
+  private DefaultTableRuntime tableRuntime(Context ctx) {
+    TableIdentifier table =
+        TableIdentifier.of(ctx.pathParam("catalog"), ctx.pathParam("db"), ctx.pathParam("table"));
+    ServerTableIdentifier identifier =
+        tableManager.getServerTableIdentifier(table.buildTableIdentifier());
+    DefaultTableRuntime runtime =
+        identifier == null ? null : tableRuntimeProvider.getRuntime(identifier.getId());
+    if (runtime == null) {
+      throw new ObjectNotExistsException("Table " + table);
+    }
+    return runtime;
+  }
+
+  /**
+   * Health over time: the score and every check's value at every checked snapshot of the last 1, 3
+   * or 7 days, oldest first, with the compaction runs that committed them.
+   *
+   * @param ctx - context for handling the request and response
+   */
+  public void getHealthHistory(Context ctx) {
+    Integer daysParam = intParam(ctx, "days");
+    int days = daysParam == null ? 7 : daysParam;
+    Preconditions.checkArgument(HISTORY_DAYS.contains(days), "days must be 1, 3 or 7: %s", days);
+
+    long tableId = tableRuntime(ctx).getTableIdentifier().getId();
+    long from = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days);
+    HealthHistoryStore store = HealthHistoryStore.getInstance();
+    ctx.json(
+        OkResponse.of(
+            HealthInfoUtil.toHistory(
+                store.rowsSince(tableId, from),
+                store.runsBySnapshot(tableId, from),
+                store.failedRunsSince(tableId, from))));
   }
 
   public void getOptimizingTypes(Context ctx) {

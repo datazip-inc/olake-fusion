@@ -20,22 +20,36 @@
 
 package io.olake.fusion.server.dashboard.utils;
 
+import io.olake.fusion.server.dashboard.model.HealthHistory;
 import io.olake.fusion.server.health.HealthCheckType;
+import io.olake.fusion.server.health.HealthHistoryStore;
 import io.olake.fusion.server.health.HealthStatus;
+import io.olake.fusion.server.health.RunHealthSummary;
+import io.olake.fusion.server.persistence.HealthHistoryRow;
+import io.olake.fusion.server.process.TableProcessMeta;
 import io.olake.fusion.table.HealthCheckResult;
 import io.olake.fusion.table.HealthCounts;
 import io.olake.fusion.table.TableHealth;
+import io.olake.fusion.table.descriptor.RunHealthInfo;
 import io.olake.fusion.table.descriptor.TableHealthInfo;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.stream.Collectors;
 
-/** Turns a stored {@link TableHealth} into the API's health section, with a reason per check. */
+/**
+ * Turns stored health into the APIs' health responses: the health section with a reason per check
+ * (APIs 3 and 6) and the health history (API 4).
+ */
 public final class HealthInfoUtil {
+  /** The key of the score's limits in the history's rules, next to the check ids. */
+  public static final String SCORE_RULE = "SCORE";
+
   private HealthInfoUtil() {}
 
   /** The health section; a table not checked yet gets status NOT_DETERMINED and no checks. */
@@ -61,6 +75,68 @@ public final class HealthInfoUtil {
         counts.getFragmentFiles(),
         counts.getEqualityDeleteFiles(),
         counts.getPositionDeleteFiles());
+  }
+
+  /**
+   * The health history (API 4): one point per row, oldest first, with the run that committed its
+   * snapshot; plus the failed runs and every check's limits.
+   */
+  public static HealthHistory toHistory(
+      List<HealthHistoryRow> rows, Map<String, TableProcessMeta> runsBySnapshot, int failedRuns) {
+    List<HealthHistory.Point> points =
+        rows.stream()
+            .map(
+                row ->
+                    new HealthHistory.Point(
+                        row.getCommitTime(),
+                        String.valueOf(row.getSnapshotId()),
+                        row.getOperation(),
+                        row.getProducer(),
+                        row.getScore(),
+                        roundValues(HealthHistoryStore.checkValues(row)),
+                        row.getAddedFiles(),
+                        row.getDeletedFiles(),
+                        row.getRecords(),
+                        toRun(runsBySnapshot.get(String.valueOf(row.getSnapshotId())))))
+            .collect(Collectors.toList());
+    return new HealthHistory(limits(), failedRuns, points);
+  }
+
+  // the score's tier limits, then every check's limits, for the chart's zone lines. Lower is worse
+  // for the score: Warning below its warningLimit, Critical below its criticalLimit
+  private static Map<String, HealthHistory.Limits> limits() {
+    Map<String, HealthHistory.Limits> result = new LinkedHashMap<>();
+    result.put(
+        SCORE_RULE,
+        new HealthHistory.Limits(
+            (double) HealthStatus.HEALTHY_SCORE, (double) HealthStatus.WARNING_SCORE));
+    for (HealthCheckType check : HealthCheckType.values()) {
+      result.put(check.name(), new HealthHistory.Limits(check.warning(), check.critical()));
+    }
+    return result;
+  }
+
+  private static Map<String, Double> roundValues(Map<String, Double> values) {
+    Map<String, Double> result = new LinkedHashMap<>();
+    values.forEach((check, value) -> result.put(check, value == null ? null : round(value)));
+    return result;
+  }
+
+  private static HealthHistory.Run toRun(TableProcessMeta meta) {
+    return meta == null
+        ? null
+        : new HealthHistory.Run(
+            String.valueOf(meta.getProcessId()),
+            meta.getProcessType(),
+            toTotals(RunHealthSummary.before(meta.getSummary())),
+            toTotals(RunHealthSummary.after(meta.getSummary())));
+  }
+
+  private static HealthHistory.Totals toTotals(RunHealthInfo health) {
+    return health == null
+        ? null
+        : new HealthHistory.Totals(
+            health.getDataFiles(), health.getSmallFiles(), health.getDataSize());
   }
 
   /** The checks that are Warning or Critical, worst first. */

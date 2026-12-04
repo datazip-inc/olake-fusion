@@ -241,13 +241,6 @@ public class FusionManagementConf {
           .defaultValue(10)
           .withDescription("The number of threads that self-optimizing uses to submit results.");
 
-  public static final ConfigOption<Integer> OPTIMIZING_RUNTIME_DATA_KEEP_DAYS =
-      ConfigOptions.key("self-optimizing.runtime-data-keep-days")
-          .intType()
-          .defaultValue(30)
-          .withDescription(
-              "The number of days that self-optimizing runtime data keeps the runtime.");
-
   public static final ConfigOption<Integer> OPTIMIZING_RUNTIME_DATA_EXPIRE_INTERVAL_HOURS =
       ConfigOptions.key("self-optimizing.runtime-data-expire-interval-hours")
           .intType()

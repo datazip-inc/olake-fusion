@@ -219,12 +219,12 @@ public enum HealthCheckType {
   }
 
   /** The value at which the check turns Warning; null when it has no Warning limit. */
-  Double warning() {
+  public Double warning() {
     return warning;
   }
 
   /** The value at which the check turns Critical. */
-  Double critical() {
+  public Double critical() {
     return critical;
   }
 

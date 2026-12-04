@@ -45,19 +45,19 @@ public class TestSnapshotExpiryHistoryCleanup extends SnapshotExpiryTestBase {
   @Test
   public void historyCleanupDeletesRowsOlderThanKeepDays() throws Exception {
     long now = System.currentTimeMillis();
-    long thirtyOneDaysAgo = now - TimeUnit.DAYS.toMillis(31);
-    long twentyNineDaysAgo = now - TimeUnit.DAYS.toMillis(29);
-    long oldRun = SnowflakeIdGenerator.getMinSnowflakeId(thirtyOneDaysAgo);
-    long recentRun = SnowflakeIdGenerator.getMinSnowflakeId(twentyNineDaysAgo);
-    insertRun(oldRun, TABLE_ID, "SUCCESS", 0, thirtyOneDaysAgo, null, "{}");
-    insertRun(recentRun, TABLE_ID, "SUCCESS", 0, twentyNineDaysAgo, null, "{}");
+    long eightDaysAgo = now - TimeUnit.DAYS.toMillis(8);
+    long sixDaysAgo = now - TimeUnit.DAYS.toMillis(6);
+    long oldRun = SnowflakeIdGenerator.getMinSnowflakeId(eightDaysAgo);
+    long recentRun = SnowflakeIdGenerator.getMinSnowflakeId(sixDaysAgo);
+    insertRun(oldRun, TABLE_ID, "SUCCESS", 0, eightDaysAgo, null, "{}");
+    insertRun(recentRun, TABLE_ID, "SUCCESS", 0, sixDaysAgo, null, "{}");
     TableService tableService = mock(TableService.class);
     when(tableService.contains(any())).thenReturn(true);
     TableRuntime table = mock(TableRuntime.class);
     when(table.getTableIdentifier())
         .thenReturn(ServerTableIdentifier.of(TABLE_ID, "catalog", "db", "t", TableFormat.ICEBERG));
 
-    new OptimizingExpiringExecutor(tableService, 30, 1).execute(table);
+    new OptimizingExpiringExecutor(tableService, 1).execute(table);
 
     List<Map<String, Object>> runs = runs(TABLE_ID);
     Assert.assertEquals(1, runs.size());

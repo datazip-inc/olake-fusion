@@ -34,7 +34,7 @@ expiring, blocker expiring, table refresh, tags, health score. Each one is added
 | `InlineTableExecutors` | Singleton; builds executors from `FusionManagementConf` (optional ones only when enabled) and exposes getters (null when disabled). | `FusionServiceContainer` |
 | `TableRuntimeRefreshExecutor` | Cron tick: refresh table metadata, evaluate Full → Major → Minor crons, mark `PENDING` or record `SKIPPED`; close the run when optimization is switched off. | `DefaultTableRuntime`, `CronUtils` (`fusion-core`) |
 | `OptimizingCommitExecutor` | Runs `getOptimizingProcess().commit()` for tables in `COMMITTING`. | `OptimizingProcess` (`OptimizingQueue.TableOptimizingProcess`) |
-| `OptimizingExpiringExecutor` | Deletes run history older than `runtime-data-keep-days`. | `TableProcessMapper`, `OptimizingProcessMapper` |
+| `OptimizingExpiringExecutor` | Deletes run history older than 7 days (`KEEP_DAYS`, fixed). | `TableProcessMapper`, `OptimizingProcessMapper` |
 | `BlockerExpiringExecutor` | Deletes expired table blockers. | `TableBlockerMapper` |
 | `TableHealthScoreExecutor` | Computes the health score when the snapshot changed; stores it in the table summary. | `IcebergTableUtil.createOptimizingEvaluator`, `DefaultTableRuntime.setTableSummary` |
 | `SnapshotsExpiringExecutor` | Every minute, per table: when `snapshot-expire.trigger.cron` fired, expires snapshots (no file deleted), retrying up to 3 attempts, and records the run in `snapshot_expiry_process`; Iceberg format v1/v2 only. | `IcebergTableMaintainer.expireSnapshotsWithSummary`, `SnapshotExpiryProcessMapper`, `Telemetry` |
@@ -91,7 +91,7 @@ expression is `false`; OLake-UI's "Never" is an empty cron.
 ### `OptimizingExpiringExecutor`
 
 One thread. Every `runtime-data-expire-interval-hours`, per table, one transaction deletes rows
-older than `now - runtime-data-keep-days`, using `SnowflakeIdGenerator.getMinSnowflakeId` as the id
+older than `now - 7 days` (`KEEP_DAYS`), using `SnowflakeIdGenerator.getMinSnowflakeId` as the id
 cutoff: `TableProcessMapper.deleteBefore` (`table_process`, `process_id <= cutoff`),
 `deleteProcessStateBefore`, `deleteTaskRuntimesBefore` (`task_runtime`, `process_id < cutoff`),
 `deleteOptimizingQuotaBefore`. This is what limits OLake-UI's run history.
@@ -150,7 +150,7 @@ Config keys (`FusionManagementConf`, under `ams:` in `config.yaml`); defaults in
 | --- | --- | --- |
 | `refresh-tables.thread-count` / `refresh-tables.interval` | 10 / 1 min | `TableRuntimeRefreshExecutor`, `TableHealthScoreExecutor` |
 | `self-optimizing.commit-thread-count` | 10 | `OptimizingCommitExecutor` |
-| `self-optimizing.runtime-data-keep-days` / `self-optimizing.runtime-data-expire-interval-hours` | 30 / 1 | `OptimizingExpiringExecutor` |
+| `self-optimizing.runtime-data-expire-interval-hours` | 1 | `OptimizingExpiringExecutor` |
 | `expire-snapshots.enabled` / `.thread-count` | true / 10 (a table still needs its expiry cron) | `SnapshotsExpiringExecutor` |
 | `clean-orphan-files.enabled` / `.thread-count` / `.interval` | false / 10 / 1 d | `OrphanFilesCleaningExecutor` |
 | `clean-dangling-delete-files.enabled` / `.thread-count` / `.interval` | false / 10 / 1 d | `DanglingDeleteFilesCleaningExecutor` |

@@ -23,6 +23,7 @@ package io.olake.fusion.server.scheduler.inline;
 import io.olake.fusion.FusionTable;
 import io.olake.fusion.TableFormat;
 import io.olake.fusion.TableRuntime;
+import io.olake.fusion.server.health.HealthHistoryStore;
 import io.olake.fusion.server.health.RunHealthStore;
 import io.olake.fusion.server.health.TableHealthCalculator;
 import io.olake.fusion.server.scheduler.PeriodicTableScheduler;
@@ -159,8 +160,14 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
             TimeUnit.MINUTES.toMillis(runtime.getTableConfiguration().getSnapshotTTLMinutes()),
             now);
     runtime.setTableHealth(health);
+    long tableId = runtime.getTableIdentifier().getId();
     try {
-      RunHealthStore.getInstance().recordAfter(runtime.getTableIdentifier().getId(), health);
+      HealthHistoryStore.getInstance().record(tableId, snapshot, health);
+    } catch (Exception e) {
+      logger.warn("Failed to record health history of table {}", runtime.getTableIdentifier(), e);
+    }
+    try {
+      RunHealthStore.getInstance().recordAfter(tableId, health);
     } catch (Exception e) {
       logger.warn(
           "Failed to record health after runs of table {}", runtime.getTableIdentifier(), e);
