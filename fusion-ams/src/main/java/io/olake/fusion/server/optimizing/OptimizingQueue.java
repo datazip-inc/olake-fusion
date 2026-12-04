@@ -37,6 +37,7 @@ import io.olake.fusion.process.ProcessStatus;
 import io.olake.fusion.resource.ResourceGroup;
 import io.olake.fusion.server.FusionServiceConstants;
 import io.olake.fusion.server.catalog.CatalogManager;
+import io.olake.fusion.server.health.RunHealthSummary;
 import io.olake.fusion.server.manager.MetricManager;
 import io.olake.fusion.server.optimizing.S3LogStore.LogType;
 import io.olake.fusion.server.optimizing.TaskRuntime.Status;
@@ -49,6 +50,8 @@ import io.olake.fusion.server.process.TableProcessMeta;
 import io.olake.fusion.server.resource.OptimizerInstance;
 import io.olake.fusion.server.resource.OptimizerThread;
 import io.olake.fusion.server.resource.QuotaProvider;
+import io.olake.fusion.server.scheduler.inline.InlineTableExecutors;
+import io.olake.fusion.server.scheduler.inline.TableHealthScoreExecutor;
 import io.olake.fusion.server.table.DefaultTableRuntime;
 import io.olake.fusion.server.utils.Command;
 import io.olake.fusion.server.utils.IcebergTableUtil;
@@ -60,6 +63,7 @@ import org.apache.amoro.shade.guava32.com.google.common.annotations.VisibleForTe
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Lists;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Maps;
+import org.apache.iceberg.Snapshot;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -447,7 +451,10 @@ public class OptimizingQueue extends PersistentBase {
     private Map<String, Long> toSequence = Maps.newHashMap();
     private boolean hasCommitted = false;
     private boolean recoveryFailed = false;
-    /** Summary stored for a recovered process, kept when the process cannot be recovered. */
+    /**
+     * Summary stored for the process: task metrics and health before and after the run (see {@link
+     * RunHealthSummary}). Kept as is when a recovered process cannot be recovered.
+     */
     private Map<String, String> storedSummary = new HashMap<>();
 
     public TaskRuntime<?> poll(OptimizerThread thread, boolean needQuotaChecking) {
@@ -490,6 +497,10 @@ public class OptimizingQueue extends PersistentBase {
       loadTaskRuntimes(planner.planTasks());
       fromSequence = planner.getFromSequence();
       toSequence = planner.getToSequence();
+      String healthBefore = RunHealthSummary.encode(tableRuntime.getTableHealth());
+      if (healthBefore != null) {
+        storedSummary.put(RunHealthSummary.HEALTH_BEFORE, healthBefore);
+      }
       beginAndPersistProcess();
     }
 
@@ -510,7 +521,7 @@ public class OptimizingQueue extends PersistentBase {
       }
       this.status = processMeta.getStatus();
       if (processMeta.getSummary() != null) {
-        storedSummary = processMeta.getSummary();
+        storedSummary = new HashMap<>(processMeta.getSummary());
       }
       if (this.status != ProcessStatus.KILLED) {
         tableRuntime.recover(this);
@@ -788,7 +799,9 @@ public class OptimizingQueue extends PersistentBase {
         }
         try {
           hasCommitted = true;
-          buildCommit().commit();
+          FusionTable committedTable = loadTable();
+          new IcebergTableCommit(targetSnapshotId, committedTable, taskMap.values()).commit();
+          recordCommittedSnapshot(committedTable);
           if (allTasksPrepared()) {
             status = ProcessStatus.SUCCESS;
           } else if (taskMap.values().stream()
@@ -868,10 +881,35 @@ public class OptimizingQueue extends PersistentBase {
       return new MetricsSummary(taskSummaries);
     }
 
-    private IcebergTableCommit buildCommit() {
-      FusionTable table =
-          catalogManager.loadTable(tableRuntime.getTableIdentifier().getIdentifier());
-      return new IcebergTableCommit(targetSnapshotId, table, taskMap.values());
+    private FusionTable loadTable() {
+      return catalogManager.loadTable(tableRuntime.getTableIdentifier().getIdentifier());
+    }
+
+    /** The summary to store: metrics of the tasks, plus health before and after the run. */
+    private Map<String, String> processSummary() {
+      Map<String, String> summary = getSummary().summaryAsMap(false);
+      summary.putAll(RunHealthSummary.healthKeys(storedSummary));
+      return summary;
+    }
+
+    // Best effort: the snapshot the commit made, so the health job can fill in health-after
+    // when it checks it. A check is asked for now rather than at its next interval.
+    private void recordCommittedSnapshot(FusionTable table) {
+      try {
+        Snapshot snapshot = table.table().currentSnapshot();
+        if (snapshot != null) {
+          storedSummary.put(
+              RunHealthSummary.COMMITTED_SNAPSHOT, String.valueOf(snapshot.snapshotId()));
+        }
+        TableHealthScoreExecutor healthExecutor =
+            InlineTableExecutors.getInstance().getTableHealthScoreExecutor();
+        if (healthExecutor != null) {
+          healthExecutor.checkAsync(tableRuntime);
+        }
+      } catch (Throwable t) {
+        LOG.warn(
+            "{} failed to record the committed snapshot", tableRuntime.getTableIdentifier(), t);
+      }
     }
 
     private void beginAndPersistProcess() {
@@ -890,7 +928,7 @@ public class OptimizingQueue extends PersistentBase {
                           0L,
                           "",
                           new HashMap<>(),
-                          getSummary().summaryAsMap(false))),
+                          processSummary())),
           () ->
               doAs(
                   TableProcessMapper.class,
@@ -972,7 +1010,7 @@ public class OptimizingQueue extends PersistentBase {
                           System.currentTimeMillis(),
                           getFailedReason(),
                           new HashMap<>(),
-                          getSummary().summaryAsMap(false))),
+                          processSummary())),
           () -> tableRuntime.completeProcess(success),
           () -> clearProcess(this));
     }

@@ -37,6 +37,7 @@ import io.olake.fusion.server.dashboard.model.TableBasicInfo;
 import io.olake.fusion.server.dashboard.model.TableStatistics;
 import io.olake.fusion.server.dashboard.utils.AmsUtil;
 import io.olake.fusion.server.dashboard.utils.TableStatCollector;
+import io.olake.fusion.server.health.RunHealthSummary;
 import io.olake.fusion.server.optimizing.OptimizingStatus;
 import io.olake.fusion.server.optimizing.OptimizingTaskMeta;
 import io.olake.fusion.server.optimizing.TaskRuntime;
@@ -544,7 +545,13 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
 
   @Override
   public Pair<List<OptimizingProcessInfo>, Integer> getOptimizingProcessesInfo(
-      FusionTable fusionTable, String type, ProcessStatus status, int limit, int offset) {
+      FusionTable fusionTable,
+      String type,
+      ProcessStatus status,
+      Long startedAfter,
+      Long processId,
+      int limit,
+      int offset) {
     TableIdentifier tableIdentifier = fusionTable.id();
     ServerTableIdentifier identifier =
         getAs(
@@ -576,7 +583,7 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
               TableProcessMapper.class,
               mapper ->
                   mapper.listProcessMetaWithSnapshotExpiry(
-                      identifier.getId(), processTypes, status));
+                      identifier.getId(), processTypes, status, startedAfter, processId));
       PageInfo<TableProcessMeta> pageInfo = new PageInfo<>(processMetaList);
       total = (int) pageInfo.getTotal();
       LOG.info(
@@ -883,7 +890,10 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
             ? meta.getFinishTime() - meta.getCreateTime()
             : System.currentTimeMillis() - meta.getCreateTime());
     result.setFinishTime(meta.getFinishTime());
-    result.setSummary(meta.getSummary());
+    // health before and after are returned as their own fields, not as summary keys
+    result.setSummary(RunHealthSummary.withoutHealthKeys(meta.getSummary()));
+    result.setBefore(RunHealthSummary.before(meta.getSummary()));
+    result.setAfter(RunHealthSummary.after(meta.getSummary()));
     return result;
   }
 }

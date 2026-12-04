@@ -135,11 +135,17 @@ public class ServerTableDescriptor extends PersistentBase {
   }
 
   public Pair<List<OptimizingProcessInfo>, Integer> getOptimizingProcessesInfo(
-      TableIdentifier tableIdentifier, String type, ProcessStatus status, int limit, int offset) {
+      TableIdentifier tableIdentifier,
+      String type,
+      ProcessStatus status,
+      Long startedAfter,
+      Long processId,
+      int limit,
+      int offset) {
     FusionTable fusionTable = loadTable(tableIdentifier);
     FormatTableDescriptor formatTableDescriptor = formatDescriptorMap.get(fusionTable.format());
     return formatTableDescriptor.getOptimizingProcessesInfo(
-        fusionTable, type, status, limit, offset);
+        fusionTable, type, status, startedAfter, processId, limit, offset);
   }
 
   public List<OptimizingTaskInfo> getOptimizingProcessTaskInfos(
