@@ -1,0 +1,9 @@
+{
+  "apiVersion": "v1",
+  "kind": "ConfigMap",
+  "metadata": {"name": "olake-fusion-optimizer-config", "namespace": "olake"},
+  "data": {
+    "spark-defaults.conf": "spark.master                                     k8s://https://kubernetes.default.svc:443\nspark.kubernetes.namespace                       olake\nspark.kubernetes.container.image                 registry-1.docker.io/olakego/fusion-spark:latest\nspark.kubernetes.container.image.pullPolicy      Always\nspark.kubernetes.authenticate.executor.serviceAccountName olake-fusion\nspark.kubernetes.executor.podTemplateFile        /usr/local/amoro/conf/executor-pod-template.yaml\n# No spark.kubernetes.executor.podNamePrefix: Spark then generates one per driver run.\nspark.kubernetes.executor.label.olake.io/workload fusion-executor\nspark.kubernetes.executor.deleteOnTermination    true\nspark.driver.host                                olake-fusion-optimizer.olake.svc.cluster.local\nspark.driver.port                                7078\nspark.driver.blockManager.port                   7079\n# Keep the Spark context alive across executor failures.\nspark.executor.maxNumFailures                    2147483647\nspark.executor.failuresValidityInterval          10ms\nspark.task.maxFailures                           4\n# Force Log4j2 to use the routing config\nspark.driver.extraJavaOptions                    -Dlog4j2.configurationFile=file:///opt/spark/conf/log4j2.xml -XX:+ExitOnOutOfMemoryError\nspark.executor.extraJavaOptions                  -Dlog4j2.configurationFile=file:///opt/spark/conf/log4j2.xml\nspark.driver.memory 1g\nspark.dynamicAllocation.enabled true\nspark.dynamicAllocation.shuffleTracking.enabled true\nspark.executor.cores 1\nspark.executor.memory 4g\nspark.shuffle.service.enabled false\n",
+    "executor-pod-template.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\nspec:\n  nodeSelector: {}\n  tolerations: []\n  affinity: {}\n"
+  }
+}
