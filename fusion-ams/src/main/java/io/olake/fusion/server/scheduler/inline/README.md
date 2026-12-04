@@ -106,11 +106,12 @@ table cleanup, not correctness.
 
 `enabled` = `DefaultTableRuntime` and `ICEBERG`. Shares `refresh-tables.thread-count` and
 `refresh-tables.interval`; `getExecutorDelay` = interval, so the first run is 10 s + one interval
-after start. Per run: skip if optimization is off, if there is no snapshot, or if
-`snapshotId == getHealthScoreSnapshotId()`. Otherwise build an evaluator over all partitions
-(`Integer.MAX_VALUE`) with `createOptimizingEvaluator(...).getPendingInput()` and call
-`setTableSummary(pendingInput, snapshotId)`. Errors are only logged as warnings. OLake-UI shows the
-score in its table list.
+after start. Per run: `check(runtime, false)`. Skip if there is no snapshot. If the snapshot, the
+count of snapshots past the keep time and the daily full scan are unchanged, only `checkedAt` moves.
+Otherwise, when optimizing is on, build an evaluator over all partitions (`Integer.MAX_VALUE`) and
+call `setTableSummary(pendingInput)` for the file totals and metrics; then
+`TableHealthCalculator.calculate` and `setTableHealth`. Errors are only logged as warnings.
+OLake-UI shows the score (`health.score`) in its table list.
 
 `refreshSettings(runtime)` loads the table, reloads its metadata (a caching catalog can return an
 old copy) and calls `DefaultTableRuntime.refresh(table)`, the same refresh `TableRuntimeRefreshExecutor`

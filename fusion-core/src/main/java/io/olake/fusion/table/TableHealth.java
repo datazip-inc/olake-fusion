@@ -40,6 +40,23 @@ public class TableHealth {
   // counts of the table's live files at the checked snapshot
   private HealthCounts counts = new HealthCounts();
 
+  // when every manifest was last read; between full scans a new snapshot is added on from its
+  // own added and removed files
+  private long lastFullScanAt;
+
+  /** A copy checked at another time; it shares the checks and counts, as neither changes. */
+  public TableHealth withCheckedAt(long checkedAt) {
+    TableHealth copy = new TableHealth();
+    copy.score = score;
+    copy.status = status;
+    copy.snapshotId = snapshotId;
+    copy.checkedAt = checkedAt;
+    copy.checks = checks;
+    copy.counts = counts;
+    copy.lastFullScanAt = lastFullScanAt;
+    return copy;
+  }
+
   public int getScore() {
     return score;
   }
@@ -78,6 +95,14 @@ public class TableHealth {
 
   public void setChecks(List<HealthCheckResult> checks) {
     this.checks = checks;
+  }
+
+  public long getLastFullScanAt() {
+    return lastFullScanAt;
+  }
+
+  public void setLastFullScanAt(long lastFullScanAt) {
+    this.lastFullScanAt = lastFullScanAt;
   }
 
   public HealthCounts getCounts() {

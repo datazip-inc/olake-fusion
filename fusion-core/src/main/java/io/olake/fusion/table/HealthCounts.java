@@ -85,6 +85,49 @@ public class HealthCounts {
     }
   }
 
+  /**
+   * True when both were counted with the same size limits, so one can be added on to. Counts stored
+   * without size limits never match.
+   */
+  public boolean sameSizes(HealthCounts other) {
+    return targetSize > 0
+        && targetSize == other.targetSize
+        && fragmentSize == other.fragmentSize
+        && minTargetSize == other.minTargetSize;
+  }
+
+  /** True when a file count went below zero, which only drift of added-on counts can cause. */
+  public boolean anyNegative() {
+    return dataFiles < 0
+        || dataSize < 0
+        || records < 0
+        || fragmentFiles < 0
+        || fragmentBytes < 0
+        || undersizedFiles < 0
+        || undersizedBytes < 0
+        || equalityDeleteFiles < 0
+        || equalityDeleteRecords < 0
+        || positionDeleteFiles < 0
+        || positionDeleteRecords < 0;
+  }
+
+  public HealthCounts copy() {
+    HealthCounts copy = new HealthCounts(targetSize, fragmentSize, minTargetSize);
+    copy.dataFiles = dataFiles;
+    copy.dataSize = dataSize;
+    copy.records = records;
+    copy.fragmentFiles = fragmentFiles;
+    copy.fragmentBytes = fragmentBytes;
+    copy.undersizedFiles = undersizedFiles;
+    copy.undersizedBytes = undersizedBytes;
+    copy.equalityDeleteFiles = equalityDeleteFiles;
+    copy.equalityDeleteRecords = equalityDeleteRecords;
+    copy.positionDeleteFiles = positionDeleteFiles;
+    copy.positionDeleteRecords = positionDeleteRecords;
+    copy.expiredSnapshots = expiredSnapshots;
+    return copy;
+  }
+
   public long getTargetSize() {
     return targetSize;
   }

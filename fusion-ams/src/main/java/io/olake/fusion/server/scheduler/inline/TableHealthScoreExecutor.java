@@ -39,6 +39,7 @@ import org.apache.iceberg.Snapshot;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -46,14 +47,22 @@ import java.util.concurrent.TimeUnit;
  * any of the happy paths.
  *
  * <p>Every Iceberg table is checked, whether optimizing is on or off. The result is stored in the
- * table summary with the snapshot it was checked on, and is worked out again once the table's
- * current snapshot changes, or once a day so that time-based checks (snapshot buildup) stay
- * current.
+ * table summary with the snapshot it was checked on. It is worked out again when the table's
+ * current snapshot changes (from the files the new snapshots added and removed), when the count of
+ * snapshots past the keep time changes, and once a day with a full scan of every manifest. Between
+ * those, each check only moves the stored result's checkedAt.
+ *
+ * <p>Bootstrap: a table without a stored result, or with one stored before incremental checks, gets
+ * a full scan on its first check. First checks after a start are spread over {@link
+ * #START_SPREAD_MS}.
  */
 public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
-  /** A table whose snapshot has not changed is checked again after this long. */
-  static final long RECHECK_INTERVAL_MS = TimeUnit.DAYS.toMillis(1);
+  /**
+   * First checks after a start are spread over this long, so a lake upgraded from a release without
+   * stored counts does not run every table's full scan at once.
+   */
+  static final long START_SPREAD_MS = TimeUnit.MINUTES.toMillis(5);
 
   private final long interval;
   // checks asked for outside the schedule, one per table at a time
@@ -79,6 +88,11 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   @Override
   protected long getExecutorDelay() {
     return interval;
+  }
+
+  @Override
+  protected long getStartDelay() {
+    return super.getStartDelay() + ThreadLocalRandom.current().nextLong(START_SPREAD_MS);
   }
 
   @Override
@@ -151,11 +165,24 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     long now = System.currentTimeMillis();
 
     TableHealth last = runtime.getTableHealth();
+    long snapshotTtlMillis =
+        TimeUnit.MINUTES.toMillis(runtime.getTableConfiguration().getSnapshotTTLMinutes());
     if (!force
         && last != null
         && last.getSnapshotId() == snapshotId
-        && now - last.getCheckedAt() < RECHECK_INTERVAL_MS) {
-      return last;
+        && now - last.getLastFullScanAt() < TableHealthCalculator.FULL_SCAN_INTERVAL_MS) {
+      // nothing committed since the last check: only snapshot buildup moves with time, and
+      // counting it reads metadata.json only
+      long expired =
+          TableHealthCalculator.countExpiredSnapshots(
+              table.table(), snapshot, snapshotTtlMillis, now);
+      if (last.getCounts().getExpiredSnapshots() == expired) {
+        // the same health, confirmed now: only checkedAt moves, so "checked N min ago" stays true.
+        // An update of the table's summary row; no history row.
+        TableHealth confirmed = last.withCheckedAt(now);
+        runtime.setTableHealth(confirmed);
+        return confirmed;
+      }
     }
     // pending input for the table summary metrics, only used while optimizing is on: worked out
     // when the health is, so on the same snapshot
@@ -167,11 +194,7 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     }
     TableHealth health =
         TableHealthCalculator.calculate(
-            table.table(),
-            snapshot,
-            runtime.getOptimizingConfig(),
-            TimeUnit.MINUTES.toMillis(runtime.getTableConfiguration().getSnapshotTTLMinutes()),
-            now);
+            table.table(), snapshot, runtime.getOptimizingConfig(), snapshotTtlMillis, now, last);
     runtime.setTableHealth(health);
     long tableId = runtime.getTableIdentifier().getId();
     try {

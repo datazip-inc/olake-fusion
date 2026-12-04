@@ -32,16 +32,22 @@ import org.apache.iceberg.ManifestReader;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.io.CloseableIterable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
  * Works out a table's health at one snapshot: every live file is counted, whole table, whether
- * optimizing is on or off.
+ * optimizing is on or off. A new snapshot is counted from the last result plus the files each
+ * snapshot since then added and removed; a full scan of every manifest is the fallback and runs at
+ * least once a day.
  *
  * <pre>
  * added(check) = the check's latency − 1         e.g. position 0.25, equality 0.75
@@ -51,22 +57,107 @@ import java.util.stream.Collectors;
  */
 public class TableHealthCalculator {
 
+  private static final Logger LOG = LoggerFactory.getLogger(TableHealthCalculator.class);
+
   private TableHealthCalculator() {}
 
-  /** Works out the table's health at {@code snapshot}: reads every manifest of it. */
+  /** Full scans are repeated at least this often, to correct any drift of incremental counts. */
+  public static final long FULL_SCAN_INTERVAL_MS = TimeUnit.DAYS.toMillis(1);
+
+  /** More new snapshots than this since the last result are counted with a full scan. */
+  public static final int MAX_INCREMENTAL_SNAPSHOTS = 1000;
+
+  /**
+   * Works out the table's health at {@code snapshot}. When {@code previous} can be carried forward
+   * (see {@link #incrementalPath}), only the manifests the new snapshots wrote are read; otherwise
+   * every manifest is.
+   */
   public static TableHealth calculate(
-      Table table, Snapshot snapshot, OptimizingConfig config, long snapshotTtlMillis, long now) {
+      Table table,
+      Snapshot snapshot,
+      OptimizingConfig config,
+      long snapshotTtlMillis,
+      long now,
+      TableHealth previous) {
     long targetSize = config.getTargetSize();
     long fragmentSize = targetSize / config.getFragmentRatio();
     long minTargetSize = (long) (targetSize * config.getMinTargetSizeRatio());
-    HealthCounts counts =
-        scan(table, snapshot, new HealthCounts(targetSize, fragmentSize, minTargetSize));
+
+    // empty counts with this check's size limits
+    HealthCounts fresh = new HealthCounts(targetSize, fragmentSize, minTargetSize);
+    HealthCounts counts = null;
+    long lastFullScanAt = now;
+    List<Snapshot> newSnapshots = incrementalPath(table, snapshot, previous, fresh, now);
+    if (newSnapshots != null) {
+      counts = addOn(previous.getCounts().copy(), table, newSnapshots);
+      lastFullScanAt = previous.getLastFullScanAt();
+    }
+    boolean incremental = counts != null;
+    if (!incremental) {
+      counts = scan(table, snapshot, fresh);
+      // also when adding on fell back to a full scan
+      lastFullScanAt = now;
+    }
     counts.setExpiredSnapshots(countExpiredSnapshots(table, snapshot, snapshotTtlMillis, now));
 
     TableHealth health = score(counts);
     health.setSnapshotId(snapshot.snapshotId());
     health.setCheckedAt(now);
+    health.setLastFullScanAt(lastFullScanAt);
+    LOG.debug(
+        "Checked health of {} at snapshot {} ({}): score {}",
+        table.name(),
+        snapshot.snapshotId(),
+        incremental ? "incremental" : "full scan",
+        health.getScore());
     return health;
+  }
+
+  /**
+   * The snapshots committed since {@code previous} was worked out, newest first (empty when the
+   * snapshot is the same), or null when a full scan is needed: no previous result or one stored
+   * before incremental checks, a size setting changed, the daily full scan is due, more than
+   * {@value #MAX_INCREMENTAL_SNAPSHOTS} new snapshots, or the previous snapshot is not an ancestor
+   * of this one (rollback, another branch) or a snapshot in between has expired.
+   */
+  static List<Snapshot> incrementalPath(
+      Table table, Snapshot snapshot, TableHealth previous, HealthCounts fresh, long now) {
+    if (previous == null
+        || !previous.getCounts().sameSizes(fresh)
+        || now - previous.getLastFullScanAt() >= FULL_SCAN_INTERVAL_MS) {
+      return null;
+    }
+    List<Snapshot> newSnapshots = new ArrayList<>();
+    Snapshot current = snapshot;
+    while (current.snapshotId() != previous.getSnapshotId()) {
+      newSnapshots.add(current);
+      if (newSnapshots.size() > MAX_INCREMENTAL_SNAPSHOTS || current.parentId() == null) {
+        return null;
+      }
+      current = table.snapshot(current.parentId());
+      if (current == null) {
+        return null;
+      }
+    }
+    return newSnapshots;
+  }
+
+  /**
+   * Adds on the files each new snapshot added and removed; reads only the manifests those snapshots
+   * wrote. Returns null when a count would go below zero, so a full scan corrects it.
+   */
+  private static HealthCounts addOn(HealthCounts counts, Table table, List<Snapshot> newSnapshots) {
+    for (Snapshot s : newSnapshots) {
+      s.addedDataFiles(table.io()).forEach(file -> counts.add(file, 1));
+      s.removedDataFiles(table.io()).forEach(file -> counts.add(file, -1));
+      s.addedDeleteFiles(table.io()).forEach(file -> counts.add(file, 1));
+      s.removedDeleteFiles(table.io()).forEach(file -> counts.add(file, -1));
+    }
+    if (counts.anyNegative()) {
+      LOG.warn("Incremental health counts of {} went below zero; scanning in full", table.name());
+      return null;
+    }
+    return counts;
   }
 
   /** Counts every live file of the snapshot: reads all of its data and delete manifests. */
