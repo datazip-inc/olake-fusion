@@ -93,6 +93,19 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   }
 
   /**
+   * Reloads the table's properties into its runtime now, as the refresh of every table does once a
+   * minute, so a settings change (optimizing on or off, crons, target size, snapshot expiry) shows
+   * at once.
+   */
+  public void refreshSettings(DefaultTableRuntime runtime) {
+    FusionTable table = loadTable(runtime);
+    // a catalog with caching on (Iceberg's default) can return the table as it was before the
+    // change: read its current metadata
+    table.table().refresh();
+    runtime.refresh(table);
+  }
+
+  /**
    * Checks the table now, whatever its snapshot, on this executor's threads. When a check asked for
    * this way is already running for the table, its result is returned instead, so asking twice
    * costs one check.
