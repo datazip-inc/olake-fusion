@@ -86,7 +86,8 @@ not an unkeyed table.
   snapshot) and format such as `Iceberg(V2)` (`decorateTableFormat`).
 - `getSnapshots`: walks ancestors of the ref's snapshot (default `main`), skips snapshots whose
   summary has `TRANSACTION_BEGIN_SIGNATURE`, filters by `OperationType` (`OPTIMIZING` means the
-  producer is `CommitMetaProducer.OPTIMIZE`), sorts newest first.
+  producer is `CommitMetaProducer.OPTIMIZE`), sorts newest first. `producer` in the response is a
+  `SnapshotWriter`: `FUSION`, `OLAKE_GO` or `EXTERNAL`.
 - `getSnapshotDetail`: added/removed data and delete files of one snapshot.
 - `getTablePartitions`: reads the `PARTITIONS` metadata table; on any error falls back to
   `collectPartitionsFromFileScan` (scans manifests). File size counts data files only.

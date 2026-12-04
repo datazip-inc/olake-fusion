@@ -208,4 +208,28 @@ public interface TableProcessMapper {
           + "WHERE process_id = #{processId}")
   void updateProcessSummary(
       @Param("processId") long processId, @Param("summary") Map<String, String> summary);
+
+  /**
+   * The table's compaction runs in {@code status} started at or after {@code from}, oldest first.
+   */
+  @Select(
+      TABLE_RUNS
+          + "AND create_time >= #{from, typeHandler=io.olake.fusion.server.persistence.converter.Long2TsConverter} "
+          + "ORDER BY process_id")
+  @ResultMap("tableProcessMap")
+  List<TableProcessMeta> selectProcessesSince(
+      @Param("tableId") long tableId,
+      @Param("status") ProcessStatus status,
+      @Param("from") long from);
+
+  /**
+   * The number of the table's compaction runs in {@code status} started at or after {@code from}.
+   */
+  @Select(
+      "SELECT COUNT(*) FROM table_process WHERE table_id = #{tableId} AND status = #{status} "
+          + "AND create_time >= #{from, typeHandler=io.olake.fusion.server.persistence.converter.Long2TsConverter}")
+  int countProcessesSince(
+      @Param("tableId") long tableId,
+      @Param("status") ProcessStatus status,
+      @Param("from") long from);
 }

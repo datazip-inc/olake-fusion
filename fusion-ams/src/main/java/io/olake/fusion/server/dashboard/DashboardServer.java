@@ -237,6 +237,9 @@ public class DashboardServer {
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/optimizing-processes",
                 tableController::getOptimizingProcesses);
             get(
+                "/catalogs/{catalog}/dbs/{db}/tables/{table}/health-history",
+                tableController::getHealthHistory);
+            get(
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/optimizing-types",
                 tableController::getOptimizingTypes);
             get(

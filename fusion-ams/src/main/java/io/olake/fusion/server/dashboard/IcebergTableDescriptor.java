@@ -36,6 +36,7 @@ import io.olake.fusion.server.dashboard.component.reverser.IcebergTableMetaExtra
 import io.olake.fusion.server.dashboard.model.TableBasicInfo;
 import io.olake.fusion.server.dashboard.model.TableStatistics;
 import io.olake.fusion.server.dashboard.utils.AmsUtil;
+import io.olake.fusion.server.dashboard.utils.SnapshotWriter;
 import io.olake.fusion.server.dashboard.utils.TableStatCollector;
 import io.olake.fusion.server.health.RunHealthSummary;
 import io.olake.fusion.server.optimizing.OptimizingStatus;
@@ -203,10 +204,15 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
         Pair.of(fusionTable.table(), snapshotIdOfTableRef(fusionTable.table(), ref)));
     tableAndSnapshotIdList.forEach(
         tableAndSnapshotId -> collectSnapshots(snapshotsOfTables, tableAndSnapshotId));
-    return snapshotsOfTables.stream()
-        .filter(s -> validOperationType(s, operationType))
-        .sorted((o1, o2) -> Long.compare(o2.getCommitTime(), o1.getCommitTime()))
-        .collect(Collectors.toList());
+    List<FusionSnapshotsOfTable> result =
+        snapshotsOfTables.stream()
+            .filter(s -> validOperationType(s, operationType))
+            .sorted((o1, o2) -> Long.compare(o2.getCommitTime(), o1.getCommitTime()))
+            .collect(Collectors.toList());
+    // after the filter, which needs the stamp Fusion put on its own commits
+    boolean olakeCreated = fusionTable.table().properties().containsKey(TableProperties.OLAKE_2PC);
+    result.forEach(s -> s.setProducer(SnapshotWriter.of(s.getProducer(), olakeCreated).name()));
+    return result;
   }
 
   private boolean validOperationType(FusionSnapshotsOfTable snapshot, OperationType operationType) {

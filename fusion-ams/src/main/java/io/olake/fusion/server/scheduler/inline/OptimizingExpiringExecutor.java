@@ -35,12 +35,15 @@ public class OptimizingExpiringExecutor extends PeriodicTableScheduler {
   private static final Logger LOG = LoggerFactory.getLogger(OptimizingExpiringExecutor.class);
 
   private final Persistency persistency = new Persistency();
-  private final long keepTime;
+  /** Runs and their tasks are kept 7 days; fixed for now, not a setting. */
+  public static final int KEEP_DAYS = 7;
+
+  private static final long KEEP_TIME = KEEP_DAYS * 24 * 60 * 60 * 1000L;
+
   private final long interval;
 
-  public OptimizingExpiringExecutor(TableService tableService, int keepDays, int intervalHours) {
+  public OptimizingExpiringExecutor(TableService tableService, int intervalHours) {
     super(tableService, 1);
-    this.keepTime = keepDays * 24 * 60 * 60 * 1000L;
     this.interval = intervalHours * 60 * 60 * 1000L;
   }
 
@@ -71,7 +74,7 @@ public class OptimizingExpiringExecutor extends PeriodicTableScheduler {
 
   private class Persistency extends PersistentBase {
     public void doExpiring(TableRuntime tableRuntime) {
-      long expireTime = System.currentTimeMillis() - keepTime;
+      long expireTime = System.currentTimeMillis() - KEEP_TIME;
       long minProcessId = SnowflakeIdGenerator.getMinSnowflakeId(expireTime);
       doAsTransaction(
           () ->

@@ -72,7 +72,6 @@ public class InlineTableExecutors {
     this.optimizingExpiringExecutor =
         new OptimizingExpiringExecutor(
             tableService,
-            conf.getInteger(FusionManagementConf.OPTIMIZING_RUNTIME_DATA_KEEP_DAYS),
             conf.getInteger(FusionManagementConf.OPTIMIZING_RUNTIME_DATA_EXPIRE_INTERVAL_HOURS));
     this.tableRefreshingExecutor =
         new TableRuntimeRefreshExecutor(
