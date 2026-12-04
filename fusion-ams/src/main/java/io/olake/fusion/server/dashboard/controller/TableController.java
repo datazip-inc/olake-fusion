@@ -27,6 +27,7 @@ import io.olake.fusion.api.CatalogMeta;
 import io.olake.fusion.api.OptimizingService;
 import io.olake.fusion.client.OptimizingClientPools;
 import io.olake.fusion.config.Configurations;
+import io.olake.fusion.exception.ObjectNotExistsException;
 import io.olake.fusion.process.ProcessStatus;
 import io.olake.fusion.server.catalog.CatalogManager;
 import io.olake.fusion.server.dashboard.ServerTableDescriptor;
@@ -72,6 +73,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /** The controller that handles table requests. */
@@ -147,7 +149,10 @@ public class TableController {
   }
 
   /**
-   * get list of optimizing processes.
+   * get list of optimizing processes. {@code type} and {@code status} as before ({@code type}
+   * omitted returns every run, expiry runs included); {@code days} keeps runs started in the last N
+   * days, {@code processId} one run (404 when it is unknown or no longer kept). Each run has health
+   * before and after.
    *
    * @param ctx - context for handling the request and response
    */
@@ -166,20 +171,43 @@ public class TableController {
     String status = ctx.queryParam("status");
     Integer page = ctx.queryParamAsClass("page", Integer.class).getOrDefault(1);
     Integer pageSize = ctx.queryParamAsClass("pageSize", Integer.class).getOrDefault(20);
+    Integer days = intParam(ctx, "days");
+    // a string in the API: anything that is not a run id is an unknown run
+    String processIdParam = ctx.queryParam("processId");
+    Long processId = null;
+    if (StringUtils.isNotBlank(processIdParam)) {
+      try {
+        processId = Long.parseLong(processIdParam.trim());
+      } catch (NumberFormatException e) {
+        throw new ObjectNotExistsException("Process " + processIdParam);
+      }
+    }
 
     int offset = (page - 1) * pageSize;
     int limit = pageSize;
     Preconditions.checkArgument(offset >= 0, "offset[%s] must >= 0", offset);
     Preconditions.checkArgument(limit >= 0, "limit[%s] must >= 0", limit);
+    Preconditions.checkArgument(days == null || days > 0, "invalid days: %s", days);
+    Long startedAfter =
+        days == null ? null : System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days);
 
     TableIdentifier tableIdentifier = TableIdentifier.of(catalog, db, table);
     ProcessStatus processStatus =
         StringUtils.isBlank(status) ? null : ProcessStatus.valueOf(status);
     Pair<List<OptimizingProcessInfo>, Integer> optimizingProcessesInfo =
         tableDescriptor.getOptimizingProcessesInfo(
-            tableIdentifier.buildTableIdentifier(), type, processStatus, limit, offset);
+            tableIdentifier.buildTableIdentifier(),
+            type,
+            processStatus,
+            startedAfter,
+            processId,
+            limit,
+            offset);
     List<OptimizingProcessInfo> result = optimizingProcessesInfo.getLeft();
     int total = optimizingProcessesInfo.getRight();
+    if (processId != null && total == 0) {
+      throw new ObjectNotExistsException("Process " + processId);
+    }
 
     ctx.json(OkResponse.of(PageResult.of(result, total)));
   }
@@ -436,6 +464,23 @@ public class TableController {
                         withProblems ? HealthInfoUtil.problems(t.getTableHealth()) : null))
             .collect(Collectors.toList());
     ctx.json(OkResponse.of(PageResult.of(items, tables.size())));
+  }
+
+  /**
+   * An optional whole-number query parameter; null when it is absent. Read here rather than with
+   * Javalin's typed parameters, so a value that is not a number gets a 400 in the API's error
+   * format.
+   */
+  private static Integer intParam(Context ctx, String name) {
+    String value = StringUtils.trimToNull(ctx.queryParam(name));
+    if (value == null) {
+      return null;
+    }
+    try {
+      return Integer.valueOf(value);
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(name + " must be a whole number: " + value);
+    }
   }
 
   /** A comma list query parameter as a set, blank items dropped; empty when it is absent. */

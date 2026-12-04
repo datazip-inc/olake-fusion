@@ -23,6 +23,7 @@ package io.olake.fusion.server.scheduler.inline;
 import io.olake.fusion.FusionTable;
 import io.olake.fusion.TableFormat;
 import io.olake.fusion.TableRuntime;
+import io.olake.fusion.server.health.RunHealthStore;
 import io.olake.fusion.server.health.TableHealthCalculator;
 import io.olake.fusion.server.scheduler.PeriodicTableScheduler;
 import io.olake.fusion.server.table.DefaultTableRuntime;
@@ -34,6 +35,9 @@ import io.olake.fusion.table.BasicTableSnapshot;
 import io.olake.fusion.table.TableHealth;
 import org.apache.iceberg.Snapshot;
 
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -51,6 +55,8 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   static final long RECHECK_INTERVAL_MS = TimeUnit.DAYS.toMillis(1);
 
   private final long interval;
+  // checks asked for outside the schedule, one per table at a time
+  private final Map<Long, CompletableFuture<TableHealth>> pendingChecks = new ConcurrentHashMap<>();
 
   public TableHealthScoreExecutor(TableService tableService, int poolSize, long interval) {
     super(tableService, poolSize);
@@ -83,6 +89,35 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
       Telemetry.getInstance()
           .trackFailure(Command.EVALUATE_TABLE_HEALTH, errorSource(tableRuntime), t);
     }
+  }
+
+  /**
+   * Checks the table now, whatever its snapshot, on this executor's threads. When a check asked for
+   * this way is already running for the table, its result is returned instead, so asking twice
+   * costs one check.
+   *
+   * @return the stored health; null when the table has no snapshot yet
+   */
+  public CompletableFuture<TableHealth> checkAsync(DefaultTableRuntime runtime) {
+    long tableId = runtime.getTableIdentifier().getId();
+    CompletableFuture<TableHealth> created = new CompletableFuture<>();
+    CompletableFuture<TableHealth> current =
+        pendingChecks.compute(
+            tableId, (id, running) -> running != null && !running.isDone() ? running : created);
+    if (current == created) {
+      submit(
+          () -> {
+            try {
+              created.complete(check(runtime, true));
+            } catch (Throwable t) {
+              logger.warn("Failed to check health of table {}", runtime.getTableIdentifier(), t);
+              created.completeExceptionally(t);
+            } finally {
+              pendingChecks.remove(tableId, created);
+            }
+          });
+    }
+    return current;
   }
 
   /**
@@ -124,6 +159,12 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
             TimeUnit.MINUTES.toMillis(runtime.getTableConfiguration().getSnapshotTTLMinutes()),
             now);
     runtime.setTableHealth(health);
+    try {
+      RunHealthStore.getInstance().recordAfter(runtime.getTableIdentifier().getId(), health);
+    } catch (Exception e) {
+      logger.warn(
+          "Failed to record health after runs of table {}", runtime.getTableIdentifier(), e);
+    }
     return health;
   }
 }

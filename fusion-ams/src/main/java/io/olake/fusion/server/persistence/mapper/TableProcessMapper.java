@@ -40,6 +40,11 @@ import java.util.List;
 import java.util.Map;
 
 public interface TableProcessMapper {
+  /** Compaction runs of one table in one status, with the columns of {@code tableProcessMap}. */
+  String TABLE_RUNS =
+      "SELECT process_id, table_id, external_process_identifier, status, process_type, process_stage, execution_engine, retry_number, "
+          + "create_time, finish_time, fail_message, process_parameters, summary "
+          + "FROM table_process WHERE table_id = #{tableId} AND status = #{status} ";
 
   @Delete("DELETE FROM table_process WHERE process_id <= #{processId} AND table_id = #{tableId}")
   void deleteBefore(@Param("tableId") long tableId, @Param("processId") long processId);
@@ -148,13 +153,18 @@ public interface TableProcessMapper {
           + "<foreach collection='processTypes' item='type' open='(' separator=',' close=')'>"
           + "#{type}</foreach></if>"
           + "<if test='status != null'> AND status = #{status}</if>"
+          + "<if test='startedAfter != null'> AND create_time &gt;= "
+          + "#{startedAfter, typeHandler=io.olake.fusion.server.persistence.converter.Long2TsConverter}</if>"
+          + "<if test='processId != null'> AND process_id = #{processId}</if>"
           + " ORDER BY process_id DESC"
           + "</script>")
   @ResultMap("tableProcessMap")
   List<TableProcessMeta> listProcessMetaWithSnapshotExpiry(
       @Param("tableId") long tableId,
       @Param("processTypes") Collection<String> processTypes,
-      @Param("status") ProcessStatus status);
+      @Param("status") ProcessStatus status,
+      @Param("startedAfter") Long startedAfter,
+      @Param("processId") Long processId);
 
   @Select(
       "SELECT max(process_id) FROM table_process "
@@ -184,4 +194,18 @@ public interface TableProcessMapper {
           + "</script>")
   @ResultMap("tableProcessMap")
   List<TableProcessMeta> selectLastProcesses(@Param("tableIds") Collection<Long> tableIds);
+
+  /** The table's latest compaction runs in {@code status}, newest first. */
+  @Select(TABLE_RUNS + "ORDER BY process_id DESC LIMIT #{limit}")
+  @ResultMap("tableProcessMap")
+  List<TableProcessMeta> selectLatestProcesses(
+      @Param("tableId") long tableId,
+      @Param("status") ProcessStatus status,
+      @Param("limit") int limit);
+
+  @Update(
+      "UPDATE table_process SET summary = #{summary, typeHandler=io.olake.fusion.server.persistence.converter.Map2StringConverter} "
+          + "WHERE process_id = #{processId}")
+  void updateProcessSummary(
+      @Param("processId") long processId, @Param("summary") Map<String, String> summary);
 }
