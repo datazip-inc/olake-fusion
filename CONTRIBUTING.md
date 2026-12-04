@@ -62,9 +62,35 @@ A change with nothing to show (a pure refactor) needs a recording of the relevan
 
 ## Code review
 
-Reviewers check that the PR meets the rules above and that the video shows the described
-behaviour, then look for: tests for the change, Javadoc on public APIs, comments on complex logic,
-user documentation for features, and duplicated code. Approve once every comment is resolved.
+Code review is a crucial aspect of contributing to a project, and all contributors are encouraged to
+actively review and provide feedback on each other's PRs.
+
+* Check whether the PR meet the requirements specified in the previous section on Pull Requests.
+* Confirm that the demo video is present and that it actually shows the described behaviour. If it is
+  missing, ask for it before reviewing the code in depth.
+* Review each file changed by the PR, and consider the following aspects:
+    * Is the java doc complete?
+    * Is there new unit or integration test coverage for the code changes?
+    * Does the user document explain how to use new features?
+    * Are there comments to aid in understanding complex logic?
+    * Have any duplicate classes or methods been introduced?
+* Track feedback on suggestions and their resolution.
+* If a suggestion is resolved, please close it.
+* If all suggestions are resolved or there are no suggestions, approve it.
+
+## Design document
+
+Features, improvements and non-trivial bug fixes follow the [feature development SOP](dev/sop/README.md):
+a design doc from [the template](dev/sop/design-doc-template.md), AI-assisted test writing,
+implementation and first review through the `/fusion-*` Claude Code skills, then developer review,
+the PR and a second review.
+
+Write down your implementation plan and discuss it with other developers in the community before you
+start coding officially. If it is just a small change, describe the implementation steps clearly in
+the Issue. If it is a relatively large work, it is recommended to write a design document for this
+feature. Here is
+a [design document template](https://docs.google.com/document/d/1LeTyrlzQJfSs2DkRBsucK_vV5gtHRYLb1KSrpu0hp3g/edit?usp=sharing)
+for reference.
 
 ## Build and test
 
