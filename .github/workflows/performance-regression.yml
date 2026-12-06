@@ -1,0 +1,196 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Modified by Datazip Inc. in 2026
+
+# Compaction performance regression test (issue #133, tools/fusion-perf/README.md): on the
+# integration-test stack (core services only), run Lite (Minor), Medium (Major) and Full once each
+# on a fixed TPC-H workload and compare each run's duration with the median of the last passing
+# runs of the same branch. A red run is a signal; it blocks no PR and no release.
+#   exit 0 pass, 1 regression, 2 error (no verdict)
+# A push to staging or master compares with, and on a pass updates, that branch's baseline
+# artifact. A manual run, on any branch, compares with master's baseline and never saves one.
+
+name: Performance Regression
+
+concurrency:
+  group: performance-regression-${{ github.ref_name }}
+  # never cancel a run that may be uploading the baseline
+  cancel-in-progress: false
+
+on:
+  push:
+    branches:
+      - staging
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  performance-regression:
+    name: Compaction performance regression
+    runs-on: ubuntu-latest
+    # Every run waits for a required reviewer of this environment before anything is built.
+    environment: integration-tests
+    timeout-minutes: 120
+    env:
+      CONFIG: tools/fusion-perf/config/regression.properties
+      BASELINE_BRANCH: ${{ github.event_name == 'push' && github.ref_name || 'master' }}
+      OUT: ${{ github.workspace }}/perf-out
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Read settings
+        id: settings
+        run: |
+          prop() { grep -E "^$1=" "$CONFIG" | cut -d= -f2-; }
+          echo "sf=$(prop regression.sf)" >> "$GITHUB_OUTPUT"
+          echo "sets=$(prop regression.sets)" >> "$GITHUB_OUTPUT"
+          echo "mix=$(prop regression.cdc-mix)" >> "$GITHUB_OUTPUT"
+          # What else makes durations comparable; a change starts a new baseline.
+          overlay="$(sha256sum integration-tests/docker/fusion-config.overlay.yaml | cut -c1-12)"
+          echo "environment=${ImageOS}-${RUNNER_ARCH}|overlay=${overlay}|parallelism=${TEST_OPTIMIZER_PARALLELISM:-2}" >> "$GITHUB_OUTPUT"
+
+      - name: Build distribution, optimizer job and the perf tool
+        run: |
+          make integration-test-build
+          ./mvnw -B -q -Pfusion-perf,skip-dashboard-build -Drat.skip=true -Dspotless.check.skip=true \
+            -DskipTests -pl tools/fusion-perf package dependency:build-classpath \
+            -Dmdep.outputFile=target/classpath.txt
+
+      # The same image cache as the integration tests.
+      - name: Restore third-party images
+        id: image-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/fusion-test-images.tar
+          key: test-images-${{ hashFiles('integration-tests/docker/images.txt') }}
+
+      - name: Load images from the cache
+        if: steps.image-cache.outputs.cache-hit == 'true'
+        run: |
+          docker load -i /tmp/fusion-test-images.tar
+          rm -f /tmp/fusion-test-images.tar
+
+      - name: Pull remaining images
+        run: ./integration-tests/scripts/stack.sh pull
+
+      - name: Pack images for the cache
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        run: ./integration-tests/scripts/stack.sh save /tmp/fusion-test-images.tar
+
+      - name: Build images
+        timeout-minutes: 20
+        run: make integration-test-images
+
+      - name: Restore TPC-H inputs
+        id: inputs-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/perf-inputs
+          key: perf-inputs-sf${{ steps.settings.outputs.sf }}-n${{ steps.settings.outputs.sets }}-mix${{ steps.settings.outputs.mix }}-${{ hashFiles('tools/fusion-perf/scripts/prepare_inputs.py') }}
+
+      - name: Generate TPC-H inputs
+        if: steps.inputs-cache.outputs.cache-hit != 'true'
+        env:
+          SF: ${{ steps.settings.outputs.sf }}
+          SETS: ${{ steps.settings.outputs.sets }}
+          MIX: ${{ steps.settings.outputs.mix }}
+        run: |
+          # electrum/tpch-dbgen: TPC's dbgen 2.14.0 with build fixes, pinned
+          git clone -q https://github.com/electrum/tpch-dbgen.git /tmp/tpch-dbgen
+          git -C /tmp/tpch-dbgen checkout -q 32f1c1b92d1664dba542e927d23d86ffa57aa253
+          make -s -C /tmp/tpch-dbgen CC="gcc -std=gnu89"
+          (cd /tmp/tpch-dbgen && ./dbgen -f -s "$SF" -T L && ./dbgen -f -s "$SF" -U "$SETS")
+          python3 tools/fusion-perf/scripts/prepare_inputs.py --sf "$SF" --sets "$SETS" \
+            --rf1-share "$MIX" --s0 /tmp/tpch-dbgen/lineitem.tbl --updates /tmp/tpch-dbgen \
+            --out /tmp/perf-inputs
+
+      - name: Start the core stack
+        run: ./integration-tests/scripts/stack.sh up --core
+
+      # No artifact (or only expired ones): no file, so every type is a first run. Any API error
+      # fails the run instead, so an outage never resets the baseline silently.
+      - name: Fetch the baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$OUT/baseline-in"
+          fail() {
+            printf '## Compaction performance regression\n\n```\nERROR  setup  baseline fetch: %s\n```\n\nExit code 2\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          }
+          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=performance-baseline-$BASELINE_BRANCH&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .id // empty')" \
+            || fail "cannot list artifacts"
+          if [[ -z "$id" ]]; then
+            echo "No baseline for $BASELINE_BRANCH: first run."
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$OUT/baseline.zip" \
+            || fail "cannot download artifact $id"
+          unzip -q -o "$OUT/baseline.zip" -d "$OUT/baseline-in" || fail "artifact $id is not a zip"
+          echo "Baseline of $BASELINE_BRANCH: artifact $id"
+
+      - name: Run the regression test
+        env:
+          PERF_ENVIRONMENT: ${{ steps.settings.outputs.environment }}
+          SAVE_BASELINE: ${{ github.event_name == 'push' }}
+        run: |
+          args=(--all --config "$CONFIG" --inputs /tmp/perf-inputs
+            --baseline-file "$OUT/baseline-in/baseline.json"
+            --summary-file "$GITHUB_STEP_SUMMARY" --results-dir "$OUT/results")
+          if [[ "$SAVE_BASELINE" == "true" ]]; then
+            args+=(--baseline-out "$OUT/baseline-out/baseline.json")
+          fi
+          java -cp "tools/fusion-perf/target/classes:$(cat tools/fusion-perf/target/classpath.txt)" \
+            io.olake.fusion.perf.regression.Main "${args[@]}"
+
+      - name: Collect stack logs
+        if: always()
+        run: ./integration-tests/scripts/stack.sh logs "$OUT/results/logs"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-results-${{ github.run_id }}
+          path: ${{ env.OUT }}/results
+
+      # Written by the test only on exit code 0, and only for a push.
+      - name: Upload the baseline
+        if: success() && github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-baseline-${{ github.ref_name }}
+          path: ${{ env.OUT }}/baseline-out/baseline.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Stop the stack
+        if: always()
+        run: ./integration-tests/scripts/stack.sh down

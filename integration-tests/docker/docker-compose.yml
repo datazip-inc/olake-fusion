@@ -77,6 +77,7 @@ services:
     environment:
       API: http://fusion:1630/api/ams/v1
       OPTIMIZER_PARALLELISM: ${TEST_OPTIMIZER_PARALLELISM:-2}
+      SKIP_HIVE_CATALOG: ${SKIP_HIVE_CATALOG:-false}
     volumes:
       - ./bootstrap.sh:/bootstrap.sh:ro
     entrypoint: ["/bin/sh", "/bootstrap.sh"]

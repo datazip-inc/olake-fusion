@@ -22,6 +22,7 @@
 #
 #   API                    REST base URL, e.g. http://fusion:1630/api/ams/v1
 #   OPTIMIZER_PARALLELISM  optimizer parallelism to scale out
+#   SKIP_HIVE_CATALOG      true: do not create olake_hive (the core stack has no metastore)
 
 set -e
 H='X-Request-Source: Web'
@@ -81,6 +82,11 @@ curl -sf -b /tmp/c -X POST "$API/catalogs" -H "$H" -H 'Content-Type: application
     "tableProperties":{}
   }'
 echo
+
+if [ "${SKIP_HIVE_CATALOG:-false}" = "true" ]; then
+  echo "Fusion initialised (no Hive catalog)."
+  exit 0
+fi
 
 # A Hive catalog, as OLake-UI creates one (uri, warehouse, clients, S3 storage, AK/SK), plus
 # s3.path-style-access, which MinIO needs and OLake-UI's Hive mapping does not set.

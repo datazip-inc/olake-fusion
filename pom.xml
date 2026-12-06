@@ -1594,5 +1594,12 @@
                 <scala.binary.version>2.13</scala.binary.version>
             </properties>
         </profile>
+        <profile>
+            <!-- Compaction performance regression test (issue #133); not part of the default build. -->
+            <id>fusion-perf</id>
+            <modules>
+                <module>tools/fusion-perf</module>
+            </modules>
+        </profile>
     </profiles>
 </project>
