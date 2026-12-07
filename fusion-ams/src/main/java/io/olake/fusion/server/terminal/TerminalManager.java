@@ -25,6 +25,7 @@ import io.olake.fusion.api.CatalogMeta;
 import io.olake.fusion.aws.StaticAwsCredentialsProvider;
 import io.olake.fusion.config.ConfigOptions;
 import io.olake.fusion.config.Configurations;
+import io.olake.fusion.gcp.GcpCredentials;
 import io.olake.fusion.properties.CatalogMetaProperties;
 import io.olake.fusion.server.FusionManagementConf;
 import io.olake.fusion.server.catalog.CatalogManager;
@@ -115,10 +116,11 @@ public class TerminalManager {
         TerminalSessionFactory.SessionConfigOptions.CATALOGS, Lists.newArrayList(catalog));
     configuration.set(
         TerminalSessionFactory.SessionConfigOptions.catalogConnector(catalog), connectorType);
-    for (String key : catalogMeta.getCatalogProperties().keySet()) {
-      String value = catalogMeta.getCatalogProperties().get(key);
+    for (Map.Entry<String, String> entry :
+        terminalCatalogProperties(catalog, catalogMeta).entrySet()) {
       configuration.set(
-          TerminalSessionFactory.SessionConfigOptions.catalogProperty(catalog, key), value);
+          TerminalSessionFactory.SessionConfigOptions.catalogProperty(catalog, entry.getKey()),
+          entry.getValue());
     }
 
     synchronized (sessionMapLock) {
@@ -245,6 +247,21 @@ public class TerminalManager {
   }
 
   // ========================== private method =========================
+
+  /**
+   * Catalog properties for the terminal's Spark session. A catalog with a GCP service account key
+   * gets the same credential setup as the server catalog (key file for the REST login, {@code
+   * FusionGCSFileIO} for storage); the key itself is left out, since session settings are echoed in
+   * the terminal output.
+   */
+  private static Map<String, String> terminalCatalogProperties(
+      String catalog, CatalogMeta catalogMeta) {
+    Map<String, String> properties =
+        Maps.newHashMap(
+            GcpCredentials.applyCatalogCredentials(catalog, catalogMeta.getCatalogProperties()));
+    properties.remove(GcpCredentials.SERVICE_ACCOUNT_JSON);
+    return properties;
+  }
 
   private String catalogConnectorType(CatalogMeta catalogMeta) {
     Set<TableFormat> tableFormatSet = CatalogUtil.tableFormats(catalogMeta);
