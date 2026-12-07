@@ -22,6 +22,7 @@ package io.olake.fusion.utils;
 
 import io.olake.fusion.TableFormat;
 import io.olake.fusion.api.CatalogMeta;
+import io.olake.fusion.gcp.GcpCredentials;
 import io.olake.fusion.properties.CatalogMetaProperties;
 import io.olake.fusion.table.TableIdentifier;
 import io.olake.fusion.table.TableMetaStore;
@@ -181,7 +182,8 @@ public class CatalogUtil {
     }
     applyDefaultFileIO(metastoreType, icebergCatalogProperties);
 
-    return icebergCatalogProperties;
+    // per-catalog GCP service account key (BigLake / GCS): REST login + key-less executor tokens
+    return GcpCredentials.applyCatalogCredentials(catalogName, icebergCatalogProperties);
   }
 
   /**
