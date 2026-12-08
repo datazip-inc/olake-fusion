@@ -1,0 +1,264 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * Modified by Datazip Inc. in 2026
+ */
+
+package io.olake.fusion.server.health;
+
+import io.olake.fusion.BasicTableTestHelper;
+import io.olake.fusion.config.OptimizingConfig;
+import io.olake.fusion.io.DataTestHelpers;
+import io.olake.fusion.server.table.TableConfigurations;
+import io.olake.fusion.table.HealthCounts;
+import io.olake.fusion.table.TableHealth;
+import org.apache.hadoop.conf.Configuration;
+import org.apache.iceberg.DataFile;
+import org.apache.iceberg.DeleteFile;
+import org.apache.iceberg.RowDelta;
+import org.apache.iceberg.Snapshot;
+import org.apache.iceberg.Table;
+import org.apache.iceberg.data.Record;
+import org.apache.iceberg.hadoop.HadoopTables;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+/**
+ * Incremental health: counts carried forward from the files each new snapshot added and removed
+ * must equal a full scan, and a full scan must run whenever they cannot be carried forward.
+ */
+public class TestIncrementalHealth {
+
+  private static final long TTL = TimeUnit.DAYS.toMillis(5);
+
+  @Rule public TemporaryFolder temp = new TemporaryFolder();
+
+  private Table table;
+  private OptimizingConfig config;
+
+  @Before
+  public void createTable() throws IOException {
+    BasicTableTestHelper helper = new BasicTableTestHelper(false, false);
+    table =
+        new HadoopTables(new Configuration())
+            .create(
+                helper.tableSchema(),
+                helper.partitionSpec(),
+                Map.of("format-version", "2"),
+                temp.newFolder().getPath());
+    config = TableConfigurations.parseOptimizingConfig(Map.of());
+  }
+
+  private List<DataFile> append(int first, int rows) {
+    List<Record> records =
+        IntStream.range(first, first + rows)
+            .mapToObj(id -> DataTestHelpers.createRecord(id, "n" + id, 0L, "2022-01-01T12:00:00"))
+            .collect(Collectors.toList());
+    return DataTestHelpers.writeAndCommitDataFiles(table, records);
+  }
+
+  private TableHealth calculate(TableHealth previous) {
+    table.refresh();
+    return TableHealthCalculator.calculate(
+        table, table.currentSnapshot(), config, TTL, System.currentTimeMillis(), previous);
+  }
+
+  private static void assertSameCounts(HealthCounts expected, HealthCounts actual) {
+    Assert.assertEquals("dataFiles", expected.getDataFiles(), actual.getDataFiles());
+    Assert.assertEquals("dataSize", expected.getDataSize(), actual.getDataSize());
+    Assert.assertEquals("records", expected.getRecords(), actual.getRecords());
+    Assert.assertEquals("fragmentFiles", expected.getFragmentFiles(), actual.getFragmentFiles());
+    Assert.assertEquals("fragmentBytes", expected.getFragmentBytes(), actual.getFragmentBytes());
+    Assert.assertEquals(
+        "undersizedFiles", expected.getUndersizedFiles(), actual.getUndersizedFiles());
+    Assert.assertEquals(
+        "equalityDeleteFiles", expected.getEqualityDeleteFiles(), actual.getEqualityDeleteFiles());
+    Assert.assertEquals(
+        "positionDeleteFiles", expected.getPositionDeleteFiles(), actual.getPositionDeleteFiles());
+    Assert.assertEquals(
+        "positionDeleteRecords",
+        expected.getPositionDeleteRecords(),
+        actual.getPositionDeleteRecords());
+    Assert.assertEquals(
+        "expiredSnapshots", expected.getExpiredSnapshots(), actual.getExpiredSnapshots());
+  }
+
+  /** The incremental result, checked against a full scan of the same snapshot. */
+  private TableHealth incrementalMatchesFullScan(TableHealth previous) {
+    TableHealth incremental = calculate(previous);
+    Assert.assertEquals(
+        "carried forward from the last full scan",
+        previous.getLastFullScanAt(),
+        incremental.getLastFullScanAt());
+    TableHealth full = calculate(null);
+    assertSameCounts(full.getCounts(), incremental.getCounts());
+    Assert.assertEquals(full.getScore(), incremental.getScore());
+    return incremental;
+  }
+
+  @Test
+  public void appendsDeletesAndRewritesMatchAFullScan() {
+    List<DataFile> first = append(0, 10);
+    TableHealth health = calculate(null);
+    Assert.assertEquals(1, health.getCounts().getDataFiles());
+
+    // appends
+    List<DataFile> second = append(10, 20);
+    append(30, 30);
+    health = incrementalMatchesFullScan(health);
+    Assert.assertEquals(3, health.getCounts().getDataFiles());
+
+    // position deletes
+    List<DeleteFile> deletes =
+        DataTestHelpers.writePosDeletes(table, second.get(0), List.of(0L, 1L));
+    RowDelta delta = table.newRowDelta();
+    deletes.forEach(delta::addDeletes);
+    delta.commit();
+    health = incrementalMatchesFullScan(health);
+    Assert.assertEquals(1, health.getCounts().getPositionDeleteFiles());
+
+    // a rewrite that folds the deletes in
+    List<Record> merged =
+        IntStream.range(0, 30)
+            .filter(id -> id != 10 && id != 11)
+            .mapToObj(id -> DataTestHelpers.createRecord(id, "n" + id, 0L, "2022-01-01T12:00:00"))
+            .collect(Collectors.toList());
+    List<DataFile> rewritten = DataTestHelpers.writeDataFiles(table, merged);
+    table.refresh();
+    table
+        .newRewrite()
+        .validateFromSnapshot(table.currentSnapshot().snapshotId())
+        .rewriteFiles(
+            Set.of(first.get(0), second.get(0)),
+            Set.copyOf(deletes),
+            Set.copyOf(rewritten),
+            Set.of())
+        .commit();
+    health = incrementalMatchesFullScan(health);
+    Assert.assertEquals(2, health.getCounts().getDataFiles());
+    Assert.assertEquals(0, health.getCounts().getPositionDeleteFiles());
+
+    // a delete of a whole file
+    table.newDelete().deleteFile(rewritten.get(0)).commit();
+    health = incrementalMatchesFullScan(health);
+    Assert.assertEquals(1, health.getCounts().getDataFiles());
+    Assert.assertEquals(30, health.getCounts().getRecords());
+  }
+
+  @Test
+  public void sameSnapshotIsAnEmptyPath() {
+    append(0, 10);
+    TableHealth health = calculate(null);
+    List<Snapshot> path =
+        TableHealthCalculator.incrementalPath(
+            table, table.currentSnapshot(), health, fresh(), System.currentTimeMillis());
+    Assert.assertNotNull(path);
+    Assert.assertTrue(path.isEmpty());
+  }
+
+  @Test
+  public void newSnapshotsNewestFirst() {
+    append(0, 10);
+    TableHealth health = calculate(null);
+    append(10, 10);
+    long middle = table.currentSnapshot().snapshotId();
+    append(20, 10);
+    List<Snapshot> path =
+        TableHealthCalculator.incrementalPath(
+            table, table.currentSnapshot(), health, fresh(), System.currentTimeMillis());
+    Assert.assertEquals(2, path.size());
+    Assert.assertEquals(table.currentSnapshot().snapshotId(), path.get(0).snapshotId());
+    Assert.assertEquals(middle, path.get(1).snapshotId());
+  }
+
+  @Test
+  public void fullScanWithoutAPreviousResult() {
+    append(0, 10);
+    Assert.assertNull(
+        TableHealthCalculator.incrementalPath(
+            table, table.currentSnapshot(), null, fresh(), System.currentTimeMillis()));
+  }
+
+  @Test
+  public void fullScanWhenASizeSettingChanged() {
+    append(0, 10);
+    TableHealth health = calculate(null);
+    append(10, 10);
+    HealthCounts otherSizes =
+        new HealthCounts(
+            config.getTargetSize() * 2, fresh().getFragmentSize(), fresh().getMinTargetSize());
+    Assert.assertNull(
+        TableHealthCalculator.incrementalPath(
+            table, table.currentSnapshot(), health, otherSizes, System.currentTimeMillis()));
+  }
+
+  @Test
+  public void fullScanOnceADay() {
+    append(0, 10);
+    TableHealth health = calculate(null);
+    append(10, 10);
+    long now = System.currentTimeMillis();
+    health.setLastFullScanAt(now - TableHealthCalculator.FULL_SCAN_INTERVAL_MS);
+    Assert.assertNull(
+        TableHealthCalculator.incrementalPath(
+            table, table.currentSnapshot(), health, fresh(), now));
+
+    health.setLastFullScanAt(now - TableHealthCalculator.FULL_SCAN_INTERVAL_MS + 60_000);
+    Assert.assertNotNull(
+        TableHealthCalculator.incrementalPath(
+            table, table.currentSnapshot(), health, fresh(), now));
+  }
+
+  @Test
+  public void fullScanAfterARollback() {
+    append(0, 10);
+    long base = table.currentSnapshot().snapshotId();
+    append(10, 10);
+    TableHealth health = calculate(null);
+    // back to the first snapshot, then a new commit on top of it: the checked one is not an
+    // ancestor any more
+    table.manageSnapshots().rollbackTo(base).commit();
+    append(20, 10);
+    table.refresh();
+    Assert.assertNull(
+        TableHealthCalculator.incrementalPath(
+            table, table.currentSnapshot(), health, fresh(), System.currentTimeMillis()));
+
+    TableHealth after = calculate(health);
+    assertSameCounts(calculate(null).getCounts(), after.getCounts());
+    Assert.assertEquals(2, after.getCounts().getDataFiles());
+  }
+
+  private HealthCounts fresh() {
+    long target = config.getTargetSize();
+    return new HealthCounts(
+        target,
+        target / config.getFragmentRatio(),
+        (long) (target * config.getMinTargetSizeRatio()));
+  }
+}
