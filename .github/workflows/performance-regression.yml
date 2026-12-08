@@ -16,7 +16,7 @@
 #
 # Modified by Datazip Inc. in 2026
 
-# Compaction performance regression test (issue #133, tools/fusion-perf/README.md): on the
+# Compaction performance regression test (issue #133, io.olake.fusion.perf.regression.Main): on the
 # integration-test stack (core services only), register a table on the pre-built TPC-H dataset in
 # S3, run Lite (Minor), Medium (Major) and Full once each from its Sn, and compare each run's
 # duration with the median of the last passing runs of the same branch. A red run is a signal; it
@@ -24,6 +24,9 @@
 #   exit 0 pass, 1 regression, 2 error (no verdict)
 # A push to staging or master compares with, and on a pass updates, that branch's baseline
 # artifact. A manual run, on any branch, compares with master's baseline and never saves one.
+# To start a branch's baseline again, delete its performance-baseline-<branch> artifact. Every run
+# uploads performance-results-<run id>: results.json and the Fusion and optimizer logs, with the AWS
+# credentials cut out.
 #
 # Repository variables (Settings > Secrets and variables > Actions > Variables):
 #   PERF_AWS_ROLE_ARN  IAM role assumed through GitHub OIDC: read, write and list on datasets/ and
@@ -91,15 +94,6 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
           cache: maven
-
-      - name: Read settings
-        id: settings
-        run: |
-          # What makes durations comparable besides the dataset (dataset.json); a change starts a
-          # new baseline.
-          overlay="$(sha256sum integration-tests/docker/fusion-config.overlay.yaml | cut -c1-12)"
-          runner="${{ vars.PERF_RUNNER || 'ubuntu-latest' }}"
-          echo "environment=${ImageOS}-${RUNNER_ARCH}|runner=${runner}|region=${PERF_AWS_REGION}|overlay=${overlay}|parallelism=${TEST_OPTIMIZER_PARALLELISM:-2}" >> "$GITHUB_OUTPUT"
 
       - name: Build distribution, optimizer job and the perf tool
         run: |
@@ -191,7 +185,6 @@ jobs:
 
       - name: Run the regression test
         env:
-          PERF_ENVIRONMENT: ${{ steps.settings.outputs.environment }}
           SAVE_BASELINE: ${{ github.event_name == 'push' }}
         run: |
           args=(--regression --config "$OUT/regression.properties"

@@ -40,7 +40,7 @@ import java.util.stream.Collectors;
  * One Fusion compaction on demand. Fusion compacts only when a cron fires, so this sets the type's
  * cron to fire every minute, waits for the run it starts, and clears the cron again.
  */
-public final class FusionCompaction implements CompactionEngine {
+public final class FusionCompaction {
   private static final Logger LOG = LoggerFactory.getLogger(FusionCompaction.class);
 
   /** Fires at the start of every minute; Fusion's cron tick sees it within about a minute. */
@@ -66,7 +66,10 @@ public final class FusionCompaction implements CompactionEngine {
     this.runTimeout = runTimeout;
   }
 
-  @Override
+  /**
+   * Runs exactly one compaction of {@code type} on the table's current snapshot and waits for it.
+   * Never throws for a run that fails or misbehaves; the result carries the reason instead.
+   */
   public CompactionResult compactOnce(Table table, CompactionType type) {
     table.refresh();
     if (table.currentSnapshot() == null) {

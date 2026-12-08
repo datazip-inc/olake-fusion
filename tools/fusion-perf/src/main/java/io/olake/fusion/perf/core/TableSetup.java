@@ -47,16 +47,10 @@ public final class TableSetup {
   private TableSetup() {}
 
   /**
-   * Returns the table, creating its namespace and the table when missing.
+   * Returns the table at {@code location}, creating its namespace and the table when missing.
    *
    * @param properties extra table properties set at creation only
    */
-  public static Table createIfMissing(
-      Catalog catalog, TableIdentifier id, Map<String, String> properties) {
-    return createIfMissing(catalog.buildTable(id, Lineitem.SCHEMA), catalog, id, properties);
-  }
-
-  /** As {@link #createIfMissing(Catalog, TableIdentifier, Map)}, at {@code location}. */
   public static Table createIfMissing(
       Catalog catalog, TableIdentifier id, Map<String, String> properties, String location) {
     return createIfMissing(

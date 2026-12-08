@@ -33,14 +33,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 /**
- * Durations of the last passing runs per type, and the fingerprint of the settings they were
- * measured with. Stored as one JSON file; CI keeps it as a GitHub artifact per branch.
+ * Durations of the last passing runs per type. Stored as one JSON file; CI keeps it as a GitHub
+ * artifact per branch. To start a branch's baseline again, delete its artifact.
  */
 public final class Baseline {
   private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -70,19 +69,17 @@ public final class Baseline {
     }
   }
 
-  private final Map<String, String> fingerprint;
   private final Map<CompactionType, List<Entry>> history;
 
-  private Baseline(Map<String, String> fingerprint, Map<CompactionType, List<Entry>> history) {
-    this.fingerprint = Collections.unmodifiableMap(new LinkedHashMap<>(fingerprint));
+  private Baseline(Map<CompactionType, List<Entry>> history) {
     Map<CompactionType, List<Entry>> copy = new EnumMap<>(CompactionType.class);
     history.forEach((type, entries) -> copy.put(type, List.copyOf(entries)));
     this.history = Collections.unmodifiableMap(copy);
   }
 
   /** An empty baseline: every type is a first run. */
-  public static Baseline empty(Map<String, String> fingerprint) {
-    return new Baseline(fingerprint, Map.of());
+  public static Baseline empty() {
+    return new Baseline(Map.of());
   }
 
   /**
@@ -96,10 +93,6 @@ public final class Baseline {
     }
     try {
       JsonNode root = MAPPER.readTree(Files.readString(file));
-      Map<String, String> fingerprint = new LinkedHashMap<>();
-      root.path("fingerprint")
-          .fields()
-          .forEachRemaining(f -> fingerprint.put(f.getKey(), f.getValue().asText()));
       Map<CompactionType, List<Entry>> history = new EnumMap<>(CompactionType.class);
       root.path("history")
           .fields()
@@ -115,14 +108,10 @@ public final class Baseline {
                 }
                 history.put(CompactionType.parse(field.getKey()), entries);
               });
-      return Optional.of(new Baseline(fingerprint, history));
+      return Optional.of(new Baseline(history));
     } catch (IOException | RuntimeException e) {
       throw new PerfException("Failed to read baseline " + file + ": " + e.getMessage(), e);
     }
-  }
-
-  public boolean matches(Map<String, String> otherFingerprint) {
-    return fingerprint.equals(otherFingerprint);
   }
 
   /** The median duration of the type's passing runs, or empty when there are none. */
@@ -140,20 +129,11 @@ public final class Baseline {
             : (durations.get(middle - 1) + durations.get(middle)) / 2.0);
   }
 
-  /**
-   * This baseline with one passing run added per type, keeping the newest {@code keep} runs. A
-   * different fingerprint starts a new history.
-   */
+  /** This baseline with one passing run added per type, keeping the newest {@code keep} runs. */
   public Baseline withRun(
-      Map<String, String> runFingerprint,
-      Map<CompactionType, Long> durations,
-      String commit,
-      String date,
-      int keep) {
+      Map<CompactionType, Long> durations, String commit, String date, int keep) {
     Map<CompactionType, List<Entry>> updated = new EnumMap<>(CompactionType.class);
-    if (matches(runFingerprint)) {
-      history.forEach((type, entries) -> updated.put(type, new ArrayList<>(entries)));
-    }
+    history.forEach((type, entries) -> updated.put(type, new ArrayList<>(entries)));
     durations.forEach(
         (type, duration) -> {
           List<Entry> entries = updated.computeIfAbsent(type, any -> new ArrayList<>());
@@ -162,13 +142,11 @@ public final class Baseline {
             entries.remove(0);
           }
         });
-    return new Baseline(runFingerprint, updated);
+    return new Baseline(updated);
   }
 
   public void write(Path file) {
     ObjectNode root = MAPPER.createObjectNode();
-    ObjectNode fingerprintNode = root.putObject("fingerprint");
-    fingerprint.forEach(fingerprintNode::put);
     ObjectNode historyNode = root.putObject("history");
     history.forEach(
         (type, entries) -> {

@@ -64,7 +64,6 @@ public final class Dataset {
   private final long targetFileSizeBytes;
   private final int formatVersion;
   private final String toolCommit;
-  private final String generator;
   private final String snMetadataLocation;
   private final long snSnapshotId;
   private final long s0SnapshotId;
@@ -76,7 +75,6 @@ public final class Dataset {
       long targetFileSizeBytes,
       int formatVersion,
       String toolCommit,
-      String generator,
       String snMetadataLocation,
       long snSnapshotId,
       long s0SnapshotId,
@@ -86,7 +84,6 @@ public final class Dataset {
     this.targetFileSizeBytes = targetFileSizeBytes;
     this.formatVersion = formatVersion;
     this.toolCommit = toolCommit;
-    this.generator = generator;
     this.snMetadataLocation = snMetadataLocation;
     this.snSnapshotId = snSnapshotId;
     this.s0SnapshotId = s0SnapshotId;
@@ -107,7 +104,6 @@ public final class Dataset {
       String id,
       Workload workload,
       String toolCommit,
-      String generator,
       Table table,
       long snSnapshotId,
       long s0SnapshotId) {
@@ -130,7 +126,6 @@ public final class Dataset {
             TableProperties.WRITE_TARGET_FILE_SIZE_BYTES_DEFAULT),
         ((HasTableOperations) table).operations().current().formatVersion(),
         toolCommit,
-        generator,
         ((HasTableOperations) table).operations().current().metadataFileLocation(),
         snSnapshotId,
         s0SnapshotId,
@@ -162,7 +157,6 @@ public final class Dataset {
           number(root, "targetFileSizeBytes").asLong(),
           number(root, "formatVersion").asInt(),
           text(root, "toolCommit"),
-          text(root, "generator"),
           text(root, "snMetadataLocation"),
           number(root, "snSnapshotId").asLong(),
           number(root, "s0SnapshotId").asLong(),
@@ -184,7 +178,6 @@ public final class Dataset {
             .put("targetFileSizeBytes", targetFileSizeBytes)
             .put("formatVersion", formatVersion)
             .put("toolCommit", toolCommit)
-            .put("generator", generator)
             .put("snMetadataLocation", snMetadataLocation)
             .put("snSnapshotId", snSnapshotId)
             .put("s0SnapshotId", s0SnapshotId);
@@ -250,10 +243,6 @@ public final class Dataset {
 
   public String id() {
     return id;
-  }
-
-  public Workload workload() {
-    return workload;
   }
 
   public String snMetadataLocation() {

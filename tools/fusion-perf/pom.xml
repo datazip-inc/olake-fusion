@@ -30,7 +30,7 @@
 
     <artifactId>fusion-perf</artifactId>
     <name>Fusion Perf</name>
-    <description>Compaction performance regression test, base of the later benchmark (issue #133)</description>
+    <description>Compaction performance regression test (issue #133)</description>
 
     <dependencies>
         <dependency>

@@ -23,14 +23,10 @@ package io.olake.fusion.perf.regression;
 import io.olake.fusion.perf.core.CompactionType;
 import io.olake.fusion.perf.core.Dataset;
 import io.olake.fusion.perf.core.PerfConfig;
-import io.olake.fusion.perf.core.Workload;
 
 import java.time.Duration;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 import java.util.stream.Collectors;
 
 /** The {@code regression.*} settings, checked when the run starts. */
@@ -40,7 +36,7 @@ public final class RegressionSettings {
   private final Duration runTimeout;
   private final List<CompactionType> types;
   private final long targetSizeBytes;
-  private final Optional<String> dataset;
+  private final String dataset;
   private final String datasetRoot;
 
   private RegressionSettings(PerfConfig config) {
@@ -56,8 +52,8 @@ public final class RegressionSettings {
             .sorted()
             .collect(Collectors.toUnmodifiableList());
     this.targetSizeBytes = config.requireLong("fusion.target-size-bytes", 1);
-    this.dataset = Optional.ofNullable(config.get("regression.dataset", null));
-    this.datasetRoot = dataset.isPresent() ? config.require("regression.dataset-root") : null;
+    this.dataset = config.require("regression.dataset");
+    this.datasetRoot = config.require("regression.dataset-root");
   }
 
   /** Fails naming the first missing or invalid key. */
@@ -85,26 +81,13 @@ public final class RegressionSettings {
     return targetSizeBytes;
   }
 
-  /** The id of the pre-built dataset to run on; empty: the table {@code --prepare} builds. */
-  public Optional<String> dataset() {
+  /** The id of the pre-built dataset to run on. */
+  public String dataset() {
     return dataset;
   }
 
-  /** The dataset's directory; only when {@link #dataset()} is set. */
+  /** The dataset's directory. */
   public String datasetLocation() {
-    return Dataset.location(datasetRoot, dataset.orElseThrow());
-  }
-
-  /**
-   * What makes durations comparable: the workload, the dataset when there is one, and the
-   * environment the workflow describes in {@code PERF_ENVIRONMENT} (runner, stack config, optimizer
-   * parallelism).
-   */
-  public static Map<String, String> fingerprint(
-      Workload workload, Optional<String> dataset, String environment) {
-    Map<String, String> fingerprint = new LinkedHashMap<>(workload.fingerprint());
-    dataset.ifPresent(id -> fingerprint.put("dataset", id));
-    fingerprint.put("environment", environment);
-    return fingerprint;
+    return Dataset.location(datasetRoot, dataset);
   }
 }

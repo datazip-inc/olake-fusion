@@ -39,7 +39,24 @@ import java.nio.file.Path;
 
 /**
  * {@code --build-dataset}: a manual, offline step that writes a dataset once (S0 plus sets 1..n
- * under {@code <regression.dataset-root>/<regression.dataset>/}) and its {@code dataset.json}.
+ * under {@code <regression.dataset-root>/<regression.dataset>/}) and its {@code dataset.json}. Not
+ * part of CI. Use a new {@code regression.dataset} id for every rebuild.
+ *
+ * <p>Inputs come from {@code dbgen} of <a href="https://github.com/electrum/tpch-dbgen">
+ * electrum/tpch-dbgen</a> at commit {@code 32f1c1b92d1664dba542e927d23d86ffa57aa253} (dbgen
+ * 2.14.0), a GitHub copy of TPC's generator, not TPC's official tools: the data is TPC-H shaped and
+ * repeatable, but the durations are not TPC-H benchmark results and must not be published as such.
+ *
+ * <pre>
+ *   ./dbgen -f -s 10 -T L &amp;&amp; ./dbgen -f -s 10 -U 20
+ *   python3 tools/fusion-perf/scripts/prepare_inputs.py --sf 10 --sets 20 --rf1-share 0.4 \
+ *     --s0 lineitem.tbl --updates . --out /tmp/perf-inputs
+ *   PERF_TOOL_COMMIT=$(git rev-parse HEAD) perf --build-dataset --inputs /tmp/perf-inputs
+ * </pre>
+ *
+ * <p>The {@code dataset.*} settings must match the inputs ({@code perf} as in {@link Main}). Build
+ * in a MinIO bucket named like the S3 bucket: Iceberg metadata holds absolute paths, so the dataset
+ * can then be copied to S3 unchanged ({@code aws s3 sync}).
  */
 public final class DatasetBuild {
   private static final Logger LOG = LoggerFactory.getLogger(DatasetBuild.class);
@@ -53,16 +70,8 @@ public final class DatasetBuild {
    * @param inputs the directory {@code scripts/prepare_inputs.py} wrote for {@code workload}
    */
   public static Dataset build(
-      PerfEnv env,
-      RegressionSettings settings,
-      Workload workload,
-      String generator,
-      String toolCommit,
-      Path inputs) {
-    String id =
-        settings
-            .dataset()
-            .orElseThrow(() -> new PerfException("--build-dataset needs regression.dataset"));
+      PerfEnv env, RegressionSettings settings, Workload workload, String toolCommit, Path inputs) {
+    String id = settings.dataset();
     String location = settings.datasetLocation();
     TableIdentifier buildId =
         TableIdentifier.of(env.tableId().namespace(), env.tableId().name() + "_build");
@@ -75,7 +84,7 @@ public final class DatasetBuild {
             .orElseThrow(
                 () -> new PerfException(table.name() + ": S0 is not in the table's history"))
             .snapshotId();
-    Dataset dataset = Dataset.describe(id, workload, toolCommit, generator, table, sn, s0);
+    Dataset dataset = Dataset.describe(id, workload, toolCommit, table, sn, s0);
     dataset.write(env.io(), location + Dataset.FILE_NAME);
     dataset.verify(env.io());
     env.catalog().dropTable(buildId, false);

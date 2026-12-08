@@ -20,9 +20,6 @@
 
 package io.olake.fusion.perf.core;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
-
 /** The TPC-H workload a table holds: scale factor, number of CDC sets and their insert share. */
 public final class Workload {
   private final double scaleFactor;
@@ -56,15 +53,6 @@ public final class Workload {
 
   public double cdcMix() {
     return cdcMix;
-  }
-
-  /** The workload's part of a baseline fingerprint. */
-  public Map<String, String> fingerprint() {
-    Map<String, String> fingerprint = new LinkedHashMap<>();
-    fingerprint.put("sf", String.valueOf(scaleFactor));
-    fingerprint.put("sets", String.valueOf(sets));
-    fingerprint.put("cdc-mix", String.valueOf(cdcMix));
-    return fingerprint;
   }
 
   private static double share(PerfConfig config, String key) {

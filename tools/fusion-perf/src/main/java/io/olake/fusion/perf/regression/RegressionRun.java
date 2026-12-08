@@ -20,37 +20,27 @@
 
 package io.olake.fusion.perf.regression;
 
-import io.olake.fusion.perf.core.CompactionEngine;
 import io.olake.fusion.perf.core.CompactionResult;
 import io.olake.fusion.perf.core.CompactionType;
 import io.olake.fusion.perf.core.Dataset;
 import io.olake.fusion.perf.core.FusionCompaction;
-import io.olake.fusion.perf.core.Ingestion;
-import io.olake.fusion.perf.core.InputSets;
 import io.olake.fusion.perf.core.PerfEnv;
 import io.olake.fusion.perf.core.PerfException;
 import io.olake.fusion.perf.core.RunTable;
-import io.olake.fusion.perf.core.S0Loader;
 import io.olake.fusion.perf.core.Snapshots;
-import io.olake.fusion.perf.core.TableSetup;
-import org.apache.iceberg.Files;
-import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
- * The regression flow: get a table at Sn (built by {@code --prepare}, or registered from a
- * pre-built dataset), then run each compaction type once from Sn and compare its duration with the
- * baseline.
+ * The regression flow: register a table on the pre-built dataset's Sn, run each compaction type
+ * once from Sn and compare its duration with the baseline.
  */
 public final class RegressionRun {
   private static final Logger LOG = LoggerFactory.getLogger(RegressionRun.class);
@@ -61,33 +51,6 @@ public final class RegressionRun {
   public RegressionRun(PerfEnv env, RegressionSettings settings) {
     this.env = env;
     this.settings = settings;
-  }
-
-  /**
-   * Creates the table, loads S0 and applies sets 1..n; resumes after the last applied set.
-   *
-   * @param inputs the directory {@code scripts/prepare_inputs.py} wrote
-   * @return the Sn snapshot id
-   */
-  public long prepare(Path inputs, int sets) {
-    Table table =
-        TableSetup.createIfMissing(env.catalog(), env.tableId(), TableSetup.MAINTENANCE_OFF);
-    S0Loader.load(table, Files.localInput(inputs.resolve("lineitem.tbl").toFile()));
-    long sn = Ingestion.applyUpTo(table, InputSets.localDirectory(inputs), sets);
-    LOG.info("{}: Sn (set {}) is snapshot {}", table.name(), sets, sn);
-    return sn;
-  }
-
-  /**
-   * Runs each type once from Sn of the {@code --prepare} table, in the order Minor, Major, Full.
-   */
-  public List<CompactionResult> compactEachType(int sets) {
-    Table table = env.table().orElseThrow(() -> new PerfException("Sn missing; run --prepare"));
-    long sn =
-        Snapshots.ofSet(table, sets)
-            .map(Snapshot::snapshotId)
-            .orElseThrow(() -> new PerfException("Sn missing; run --prepare"));
-    return compactFrom(table, sn);
   }
 
   /**
@@ -110,7 +73,7 @@ public final class RegressionRun {
   }
 
   private List<CompactionResult> compactFrom(Table table, long sn) {
-    CompactionEngine fusion =
+    FusionCompaction fusion =
         new FusionCompaction(
             env.fusion(), env.fusionCatalog(), settings.targetSizeBytes(), settings.runTimeout());
     List<CompactionResult> results = new ArrayList<>();
@@ -128,30 +91,20 @@ public final class RegressionRun {
     return results;
   }
 
-  /** One verdict per result against the baseline (none, or another fingerprint: first runs). */
-  public List<Verdict> verdicts(
-      List<CompactionResult> results, Baseline baseline, Map<String, String> fingerprint) {
-    boolean comparable = baseline.matches(fingerprint);
+  /** One verdict per result against the baseline (a type with no history: first run). */
+  public List<Verdict> verdicts(List<CompactionResult> results, Baseline baseline) {
     List<Verdict> verdicts = new ArrayList<>();
     for (CompactionResult result : results) {
-      verdicts.add(
-          Verdict.of(
-              result,
-              comparable ? baseline.median(result.type()) : Optional.empty(),
-              settings.margin()));
+      verdicts.add(Verdict.of(result, baseline.median(result.type()), settings.margin()));
     }
     return verdicts;
   }
 
   /** The baseline with this run's durations added; only for a run whose exit code is 0. */
   public Baseline updatedBaseline(
-      Baseline baseline,
-      List<CompactionResult> results,
-      Map<String, String> fingerprint,
-      String commit,
-      String date) {
+      Baseline baseline, List<CompactionResult> results, String commit, String date) {
     Map<CompactionType, Long> durations = new EnumMap<>(CompactionType.class);
     results.forEach(result -> durations.put(result.type(), result.durationMs()));
-    return baseline.withRun(fingerprint, durations, commit, date, settings.historySize());
+    return baseline.withRun(durations, commit, date, settings.historySize());
   }
 }

@@ -42,29 +42,52 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Entry point of the compaction performance regression test.
  *
  * <pre>
- *   --prepare        load S0 and ingest sets 1..n into table.name (needs --inputs)
- *   --regression     run each type once from Sn and give the verdict: on the dataset
- *                    regression.dataset when set (after the integrity check), otherwise on the
- *                    --prepare table
- *   --all            --prepare, then --regression on that table
+ *   --regression     check dataset regression.dataset (the integrity check), run each type once
+ *                    from its Sn and give the verdict
  *   --build-dataset  manual, offline: write dataset regression.dataset from dataset.* (needs
  *                    --inputs)
  * Options:
  *   --config FILE          settings (default tools/fusion-perf/config/regression.properties)
- *   --inputs DIR           output of scripts/prepare_inputs.py
+ *   --inputs DIR           output of scripts/prepare_inputs.py (--build-dataset)
  *   --baseline-file FILE   baseline to compare with; missing file: first run
  *   --baseline-out FILE    where the updated baseline is written, only on exit code 0
  *   --summary-file FILE    the verdict lines are appended here (for example $GITHUB_STEP_SUMMARY)
  *   --results-dir DIR      results.json with every run (default target/perf-results)
  * </pre>
  *
- * <p>Exit codes: 0 pass, 1 regression, 2 error (no verdict).
+ * <p>Exit codes: 0 pass, 1 regression, 2 error (no verdict). One verdict line per type (see {@link
+ * Verdict}): {@code PASS}, {@code IMPROVED} and {@code PASS ... first run} give 0, {@code FAIL}
+ * (slower than the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR
+ * <type>} (the Fusion run failed, was skipped, timed out, committed nothing or more than once) or
+ * {@code ERROR setup} (settings, stack, baseline file, or "integrity of setup failed" when the
+ * dataset no longer matches its {@code dataset.json}) gives 2. On 1 or 2 no baseline is written.
+ * Runners are noisy and each type runs once: re-run a {@code FAIL} once before looking for a cause.
+ *
+ * <p>CI is {@code .github/workflows/performance-regression.yml}; its header lists the repository
+ * variables. Run it locally the same way, from the repository root, with Docker and JDK 17 (the
+ * dataset built once as {@link DatasetBuild} describes, here into the stack's MinIO):
+ *
+ * <pre>
+ *   make integration-test-build integration-test-images
+ *   ./mvnw -q -Pfusion-perf,skip-dashboard-build -Drat.skip=true -DskipTests -pl tools/fusion-perf \
+ *     package dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
+ *   perf() { java -cp "tools/fusion-perf/target/classes:$(cat tools/fusion-perf/target/classpath.txt)" \
+ *     io.olake.fusion.perf.regression.Main --config /tmp/perf.properties "$@"; }
+ *   ./integration-tests/scripts/stack.sh up --core
+ *   perf --regression --baseline-out /tmp/perf-baseline.json
+ *   ./integration-tests/scripts/stack.sh down --keep-storage     # MinIO keeps the dataset
+ *   ./integration-tests/scripts/stack.sh up --core
+ *   perf --regression --baseline-file /tmp/perf-baseline.json
+ * </pre>
+ *
+ * <p>{@code /tmp/perf.properties} is {@code config/regression.properties} with {@code
+ * regression.dataset} set. Each run registers its table under a new name, so one stack can run the
+ * test several times; {@code scripts/try_cycles.sh} runs it on a fresh stack per cycle.
  */
 public final class Main {
   private static final Logger LOG = LoggerFactory.getLogger(Main.class);
@@ -81,10 +104,7 @@ public final class Main {
     String mode = null;
     for (int i = 0; i < args.length; i++) {
       String arg = args[i];
-      if (arg.equals("--prepare")
-          || arg.equals("--regression")
-          || arg.equals("--all")
-          || arg.equals("--build-dataset")) {
+      if (arg.equals("--regression") || arg.equals("--build-dataset")) {
         mode = arg.substring(2);
       } else if (arg.startsWith("--") && i + 1 < args.length) {
         options.put(arg.substring(2), args[++i]);
@@ -94,7 +114,7 @@ public final class Main {
       }
     }
     if (mode == null) {
-      System.err.println("Give --prepare, --regression, --all or --build-dataset");
+      System.err.println("Give --regression or --build-dataset");
       return 2;
     }
     Path summary = path(options, "summary-file", null);
@@ -114,43 +134,22 @@ public final class Main {
               env,
               settings,
               Workload.from(config, "dataset"),
-              config.require("dataset.generator"),
               env("PERF_TOOL_COMMIT", "unknown"),
               inputs(options));
         }
-        if (mode.equals("all") && settings.dataset().isPresent()) {
-          throw new PerfException(
-              "--all runs on the --prepare table; leave regression.dataset empty or use --regression");
-        }
-        if (mode.equals("prepare") || mode.equals("all")) {
-          run.prepare(inputs(options), Workload.from(config, "regression").sets());
-        }
-        if (mode.equals("regression") || mode.equals("all")) {
-          Optional<Dataset> dataset =
-              settings.dataset().map(id -> checkedDataset(env, settings, id));
-          Workload workload =
-              dataset.map(Dataset::workload).orElseGet(() -> Workload.from(config, "regression"));
-          Map<String, String> fingerprint =
-              RegressionSettings.fingerprint(
-                  workload, settings.dataset(), env("PERF_ENVIRONMENT", "local"));
+        if (mode.equals("regression")) {
+          Dataset dataset = checkedDataset(env, settings);
           Path baselineFile = path(options, "baseline-file", null);
           Baseline baseline =
               baselineFile == null
-                  ? Baseline.empty(fingerprint)
-                  : Baseline.read(baselineFile).orElse(Baseline.empty(fingerprint));
-          results =
-              dataset.isPresent()
-                  ? run.compactDataset(dataset.get(), runId())
-                  : run.compactEachType(workload.sets());
-          verdicts.addAll(run.verdicts(results, baseline, fingerprint));
+                  ? Baseline.empty()
+                  : Baseline.read(baselineFile).orElse(Baseline.empty());
+          results = run.compactDataset(dataset, runId());
+          verdicts.addAll(run.verdicts(results, baseline));
           Path baselineOut = path(options, "baseline-out", null);
           if (baselineOut != null && Verdict.exitCode(verdicts) == 0) {
             run.updatedBaseline(
-                    baseline,
-                    results,
-                    fingerprint,
-                    env("GITHUB_SHA", "local"),
-                    Instant.now().toString())
+                    baseline, results, env("GITHUB_SHA", "local"), Instant.now().toString())
                 .write(baselineOut);
           }
         }
@@ -210,7 +209,8 @@ public final class Main {
   }
 
   /** Reads the dataset's description and runs the integrity check; nothing is written. */
-  private static Dataset checkedDataset(PerfEnv env, RegressionSettings settings, String id) {
+  private static Dataset checkedDataset(PerfEnv env, RegressionSettings settings) {
+    String id = settings.dataset();
     Dataset dataset = Dataset.read(env.io(), settings.datasetLocation() + Dataset.FILE_NAME);
     if (!dataset.id().equals(id)) {
       throw new PerfException(
@@ -228,12 +228,12 @@ public final class Main {
   private static Path inputs(Map<String, String> options) {
     Path inputs = path(options, "inputs", null);
     if (inputs == null) {
-      throw new PerfException("--prepare and --build-dataset need --inputs DIR");
+      throw new PerfException("--build-dataset needs --inputs DIR");
     }
     return inputs;
   }
 
-  /** The workflow run (and attempt), or a local timestamp; names the run's table and directory. */
+  /** The workflow run (and attempt), or a local timestamp; names the run's table. */
   private static String runId() {
     String run = env("GITHUB_RUN_ID", null);
     return run == null

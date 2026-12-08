@@ -23,7 +23,6 @@ package io.olake.fusion.perf.core;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.CatalogUtil;
-import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.io.FileIO;
@@ -32,7 +31,6 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Connections of one run: the Iceberg catalog the test table lives in (the JDBC catalog Fusion also
@@ -82,13 +80,6 @@ public final class PerfEnv implements AutoCloseable {
 
   public FusionApi fusion() {
     return fusion;
-  }
-
-  /** The test table, or empty when it does not exist. */
-  public Optional<Table> table() {
-    return catalog.tableExists(tableId)
-        ? Optional.of(catalog.loadTable(tableId))
-        : Optional.empty();
   }
 
   /** A JDBC catalog with S3FileIO, matching the catalog registered in Fusion. */

@@ -25,7 +25,7 @@
 #   try_cycles.sh [cycles]
 #
 # Run from the repository root, with the stack down and the dataset already in MinIO
-# (--build-dataset, then `stack.sh down --keep-storage`), and the tool built (README.md).
+# (--build-dataset, then `stack.sh down --keep-storage`), and the tool built (Main's javadoc).
 #   CONFIG  settings with regression.dataset set (default tools/fusion-perf/config/regression.properties)
 #   OUT     output directory (default tools/fusion-perf/target/try-cycles)
 # The stack is left down with its storage kept.
