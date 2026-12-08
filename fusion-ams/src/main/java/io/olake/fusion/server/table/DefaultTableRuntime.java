@@ -48,6 +48,7 @@ import io.olake.fusion.server.utils.IcebergTableUtil;
 import io.olake.fusion.server.utils.SnowflakeIdGenerator;
 import io.olake.fusion.table.StateKey;
 import io.olake.fusion.table.TableHealth;
+import io.olake.fusion.table.TableProperties;
 import io.olake.fusion.table.TableRuntimeStore;
 import io.olake.fusion.utils.ExceptionUtil;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Lists;
@@ -299,6 +300,11 @@ public class DefaultTableRuntime extends AbstractTableRuntime implements TableRu
   public void setTableHealth(TableHealth health) {
     store().begin().updateTableSummary(summary -> summary.setHealth(health)).commit();
     tableSummaryMetrics.refreshHealth(health);
+  }
+
+  /** Whether OLake wrote the table: it has the {@code olake_2pc} property. */
+  public boolean isOlakeCreated() {
+    return store().getTableConfig().containsKey(TableProperties.OLAKE_2PC);
   }
 
   public DefaultTableRuntime refresh(FusionTable table) {

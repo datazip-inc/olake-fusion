@@ -162,4 +162,26 @@ public interface TableProcessMapper {
           + "GROUP BY table_id ")
   @Lang(InListExtendedLanguageDriver.class)
   List<Long> selectTableMaxProcessIds(@Param("tables") Collection<Long> tables);
+
+  /**
+   * The latest run per table and process type, whatever its status, compaction and snapshot expiry
+   * runs together (expiry runs have process type {@value
+   * SnapshotExpiryProcessMapper#PROCESS_TYPE}).
+   */
+  @Select(
+      "<script>"
+          + "SELECT DISTINCT ON (table_id, process_type) process_id, table_id, status, process_type,"
+          + " finish_time FROM ("
+          + "SELECT process_id, table_id, status, process_type, finish_time FROM table_process"
+          + " UNION ALL "
+          + "SELECT process_id, table_id, status, '"
+          + SnapshotExpiryProcessMapper.PROCESS_TYPE
+          + "' AS process_type, finish_time FROM snapshot_expiry_process"
+          + ") processes WHERE table_id IN"
+          + "<foreach collection='tableIds' item='id' open='(' separator=',' close=')'>"
+          + "#{id}</foreach>"
+          + " ORDER BY table_id, process_type, process_id DESC"
+          + "</script>")
+  @ResultMap("tableProcessMap")
+  List<TableProcessMeta> selectLastProcesses(@Param("tableIds") Collection<Long> tableIds);
 }

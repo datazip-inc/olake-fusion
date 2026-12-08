@@ -21,6 +21,7 @@
 package io.olake.fusion.server.dashboard.utils;
 
 import io.olake.fusion.server.dashboard.model.OverviewSummary;
+import io.olake.fusion.server.dashboard.model.TableListItem;
 import io.olake.fusion.server.health.HealthCheckType;
 import io.olake.fusion.server.health.HealthStatus;
 import io.olake.fusion.server.table.DefaultTableRuntime;
@@ -108,6 +109,19 @@ public final class HealthInfoUtil {
 
   /** The checks that are Warning or Critical, worst first. */
   public static List<String> problems(TableHealth health) {
+    return problemChecks(health).stream()
+        .map(HealthCheckResult::getCheck)
+        .collect(Collectors.toList());
+  }
+
+  /** The tables list's problems (API 2): each Warning or Critical check with its status. */
+  public static List<TableListItem.Problem> listProblems(TableHealth health) {
+    return problemChecks(health).stream()
+        .map(c -> new TableListItem.Problem(c.getCheck(), c.getStatus()))
+        .collect(Collectors.toList());
+  }
+
+  private static List<HealthCheckResult> problemChecks(TableHealth health) {
     if (health == null) {
       return List.of();
     }
@@ -117,7 +131,6 @@ public final class HealthInfoUtil {
             Comparator.comparingInt((HealthCheckResult c) -> HealthStatus.rank(c.getStatus()))
                 .thenComparingDouble(HealthCheckResult::getAddedLatency)
                 .reversed())
-        .map(HealthCheckResult::getCheck)
         .collect(Collectors.toList());
   }
 

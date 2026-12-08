@@ -257,10 +257,12 @@ public final class Fusion {
     return CATALOG_OF_NAMESPACE.getOrDefault(database, Names.CATALOG);
   }
 
+  /** The tables Fusion lists in {@code database}: the ones it has picked up from the catalog. */
   public Set<String> tables(String database) {
     String path = String.format(ApiPaths.TABLES, encode(catalogOf(database)), encode(database));
-    return Json.elements(get(path), path).stream()
-        .map(t -> Json.text(t, Fields.NAME))
+    return Json.array(get(path), Fields.LIST).stream()
+        .filter(t -> database.equals(Json.text(t, Fields.DB)))
+        .map(t -> Json.text(t, Fields.TABLE))
         .collect(Collectors.toSet());
   }
 
