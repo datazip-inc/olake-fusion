@@ -17,12 +17,22 @@
 # Modified by Datazip Inc. in 2026
 
 # Compaction performance regression test (issue #133, tools/fusion-perf/README.md): on the
-# integration-test stack (core services only), run Lite (Minor), Medium (Major) and Full once each
-# on a fixed TPC-H workload and compare each run's duration with the median of the last passing
-# runs of the same branch. A red run is a signal; it blocks no PR and no release.
+# integration-test stack (core services only), register a table on the pre-built TPC-H dataset in
+# S3, run Lite (Minor), Medium (Major) and Full once each from its Sn, and compare each run's
+# duration with the median of the last passing runs of the same branch. A red run is a signal; it
+# blocks no PR and no release.
 #   exit 0 pass, 1 regression, 2 error (no verdict)
 # A push to staging or master compares with, and on a pass updates, that branch's baseline
 # artifact. A manual run, on any branch, compares with master's baseline and never saves one.
+#
+# Repository variables (Settings > Secrets and variables > Actions > Variables):
+#   PERF_AWS_ROLE_ARN  IAM role assumed through GitHub OIDC: read on datasets/, read, write and
+#                      delete on runs/; its maximum session must be at least 4 hours
+#   PERF_AWS_REGION    region of the bucket
+#   PERF_BUCKET        bucket holding datasets/<id>/ and runs/<run id>/
+#   PERF_DATASET       dataset id to run on (built by hand with --build-dataset)
+#   PERF_RUNNER        runner label (default ubuntu-latest); a self-hosted runner in the bucket's
+#                      region keeps S3 traffic out of the measured durations
 
 name: Performance Regression
 
@@ -41,11 +51,13 @@ on:
 permissions:
   contents: read
   actions: read
+  # GitHub OIDC token for the AWS role
+  id-token: write
 
 jobs:
   performance-regression:
     name: Compaction performance regression
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PERF_RUNNER || 'ubuntu-latest' }}
     # Every run waits for a required reviewer of this environment before anything is built.
     environment: integration-tests
     timeout-minutes: 120
@@ -53,7 +65,22 @@ jobs:
       CONFIG: tools/fusion-perf/config/regression.properties
       BASELINE_BRANCH: ${{ github.event_name == 'push' && github.ref_name || 'master' }}
       OUT: ${{ github.workspace }}/perf-out
+      PERF_BUCKET: ${{ vars.PERF_BUCKET }}
+      PERF_DATASET: ${{ vars.PERF_DATASET }}
+      PERF_AWS_REGION: ${{ vars.PERF_AWS_REGION }}
+      PERF_AWS_ROLE_ARN: ${{ vars.PERF_AWS_ROLE_ARN }}
     steps:
+      - name: Check repository variables
+        run: |
+          missing=""
+          for name in PERF_AWS_ROLE_ARN PERF_AWS_REGION PERF_BUCKET PERF_DATASET; do
+            [[ -n "${!name}" ]] || missing="$missing $name"
+          done
+          if [[ -n "$missing" ]]; then
+            printf '## Compaction performance regression\n\n```\nERROR  setup  repository variables not set:%s\n```\n\nExit code 2\n' "$missing" >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
+
       - name: Checkout code
         uses: actions/checkout@v4
 
@@ -67,13 +94,11 @@ jobs:
       - name: Read settings
         id: settings
         run: |
-          prop() { grep -E "^$1=" "$CONFIG" | cut -d= -f2-; }
-          echo "sf=$(prop regression.sf)" >> "$GITHUB_OUTPUT"
-          echo "sets=$(prop regression.sets)" >> "$GITHUB_OUTPUT"
-          echo "mix=$(prop regression.cdc-mix)" >> "$GITHUB_OUTPUT"
-          # What else makes durations comparable; a change starts a new baseline.
+          # What makes durations comparable besides the dataset (dataset.json); a change starts a
+          # new baseline.
           overlay="$(sha256sum integration-tests/docker/fusion-config.overlay.yaml | cut -c1-12)"
-          echo "environment=${ImageOS}-${RUNNER_ARCH}|overlay=${overlay}|parallelism=${TEST_OPTIMIZER_PARALLELISM:-2}" >> "$GITHUB_OUTPUT"
+          runner="${{ vars.PERF_RUNNER || 'ubuntu-latest' }}"
+          echo "environment=${ImageOS}-${RUNNER_ARCH}|runner=${runner}|region=${PERF_AWS_REGION}|overlay=${overlay}|parallelism=${TEST_OPTIMIZER_PARALLELISM:-2}" >> "$GITHUB_OUTPUT"
 
       - name: Build distribution, optimizer job and the perf tool
         run: |
@@ -107,30 +132,33 @@ jobs:
         timeout-minutes: 20
         run: make integration-test-images
 
-      - name: Restore TPC-H inputs
-        id: inputs-cache
-        uses: actions/cache@v4
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
         with:
-          path: /tmp/perf-inputs
-          key: perf-inputs-sf${{ steps.settings.outputs.sf }}-n${{ steps.settings.outputs.sets }}-mix${{ steps.settings.outputs.mix }}-${{ hashFiles('tools/fusion-perf/scripts/prepare_inputs.py') }}
+          role-to-assume: ${{ vars.PERF_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.PERF_AWS_REGION }}
+          role-duration-seconds: 14400
 
-      - name: Generate TPC-H inputs
-        if: steps.inputs-cache.outputs.cache-hit != 'true'
-        env:
-          SF: ${{ steps.settings.outputs.sf }}
-          SETS: ${{ steps.settings.outputs.sets }}
-          MIX: ${{ steps.settings.outputs.mix }}
+      # The checked-in settings with S3 in place of the stack's MinIO: no endpoint and no keys, so
+      # the tool uses AWS S3 with the credentials of the step above.
+      - name: Write the S3 settings
         run: |
-          # electrum/tpch-dbgen: TPC's dbgen 2.14.0 with build fixes, pinned
-          git clone -q https://github.com/electrum/tpch-dbgen.git /tmp/tpch-dbgen
-          git -C /tmp/tpch-dbgen checkout -q 32f1c1b92d1664dba542e927d23d86ffa57aa253
-          make -s -C /tmp/tpch-dbgen CC="gcc -std=gnu89"
-          (cd /tmp/tpch-dbgen && ./dbgen -f -s "$SF" -T L && ./dbgen -f -s "$SF" -U "$SETS")
-          python3 tools/fusion-perf/scripts/prepare_inputs.py --sf "$SF" --sets "$SETS" \
-            --rf1-share "$MIX" --s0 /tmp/tpch-dbgen/lineitem.tbl --updates /tmp/tpch-dbgen \
-            --out /tmp/perf-inputs
+          mkdir -p "$OUT"
+          cp "$CONFIG" "$OUT/regression.properties"
+          cat >> "$OUT/regression.properties" <<EOF
+          s3.endpoint=
+          s3.access-key-id=
+          s3.region=$PERF_AWS_REGION
+          catalog.warehouse=s3://$PERF_BUCKET/runs/
+          regression.dataset=$PERF_DATASET
+          regression.dataset-root=s3://$PERF_BUCKET/datasets/
+          regression.runs-root=s3://$PERF_BUCKET/runs/
+          EOF
 
+      # bootstrap.sh registers olake_iceberg on S3 with these credentials (S3_WAREHOUSE set).
       - name: Start the core stack
+        env:
+          S3_WAREHOUSE: s3://${{ vars.PERF_BUCKET }}/runs/
         run: ./integration-tests/scripts/stack.sh up --core
 
       # No artifact (or only expired ones): no file, so every type is a first run. Any API error
@@ -161,7 +189,7 @@ jobs:
           PERF_ENVIRONMENT: ${{ steps.settings.outputs.environment }}
           SAVE_BASELINE: ${{ github.event_name == 'push' }}
         run: |
-          args=(--all --config "$CONFIG" --inputs /tmp/perf-inputs
+          args=(--regression --config "$OUT/regression.properties"
             --baseline-file "$OUT/baseline-in/baseline.json"
             --summary-file "$GITHUB_STEP_SUMMARY" --results-dir "$OUT/results")
           if [[ "$SAVE_BASELINE" == "true" ]]; then
@@ -170,9 +198,18 @@ jobs:
           java -cp "tools/fusion-perf/target/classes:$(cat tools/fusion-perf/target/classpath.txt)" \
             io.olake.fusion.perf.regression.Main "${args[@]}"
 
+      # The AWS credentials are catalog properties in Fusion; the results artifact is readable by
+      # anyone who can read the repository, so they are cut out of every collected file.
       - name: Collect stack logs
         if: always()
-        run: ./integration-tests/scripts/stack.sh logs "$OUT/results/logs"
+        run: |
+          ./integration-tests/scripts/stack.sh logs "$OUT/results/logs"
+          for secret in "${AWS_SECRET_ACCESS_KEY:-}" "${AWS_SESSION_TOKEN:-}" "${AWS_ACCESS_KEY_ID:-}"; do
+            [[ -n "$secret" ]] || continue
+            grep -rlF -- "$secret" "$OUT/results" 2>/dev/null | while read -r file; do
+              python3 -c 'import sys; p, s = sys.argv[1], sys.argv[2]; t = open(p, errors="surrogateescape").read(); open(p, "w", errors="surrogateescape").write(t.replace(s, "***"))' "$file" "$secret"
+            done
+          done
 
       - name: Upload results
         if: always()

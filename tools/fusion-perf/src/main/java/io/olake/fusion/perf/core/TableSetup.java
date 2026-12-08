@@ -32,6 +32,18 @@ import java.util.Map;
 
 /** Creates the unpartitioned, format v2 TPC-H lineitem table. */
 public final class TableSetup {
+  /**
+   * Fusion's maintenance off: snapshot expiry and orphan cleaning could delete files a dataset
+   * needs, and dangling delete cleaning commits its own snapshots, so the only commits after Sn are
+   * the measured run's.
+   */
+  public static final Map<String, String> MAINTENANCE_OFF =
+      Map.of(
+          "snapshot-expire.enabled", "false",
+          "clean-orphan-file.enabled", "false",
+          "clean-dangling-delete-files.enabled", "false",
+          "data-expire.enabled", "false");
+
   private TableSetup() {}
 
   /**
@@ -41,14 +53,34 @@ public final class TableSetup {
    */
   public static Table createIfMissing(
       Catalog catalog, TableIdentifier id, Map<String, String> properties) {
+    return createIfMissing(catalog.buildTable(id, Lineitem.SCHEMA), catalog, id, properties);
+  }
+
+  /** As {@link #createIfMissing(Catalog, TableIdentifier, Map)}, at {@code location}. */
+  public static Table createIfMissing(
+      Catalog catalog, TableIdentifier id, Map<String, String> properties, String location) {
+    return createIfMissing(
+        catalog.buildTable(id, Lineitem.SCHEMA).withLocation(location), catalog, id, properties);
+  }
+
+  /** Creates the table's namespace when the catalog has namespaces and it is missing. */
+  public static void createNamespaceIfMissing(Catalog catalog, TableIdentifier id) {
     if (catalog instanceof SupportsNamespaces
         && !((SupportsNamespaces) catalog).namespaceExists(id.namespace())) {
       ((SupportsNamespaces) catalog).createNamespace(id.namespace());
     }
+  }
+
+  private static Table createIfMissing(
+      Catalog.TableBuilder builder,
+      Catalog catalog,
+      TableIdentifier id,
+      Map<String, String> properties) {
+    createNamespaceIfMissing(catalog, id);
     if (!catalog.tableExists(id)) {
       Map<String, String> all = new HashMap<>(properties);
       all.put(TableProperties.FORMAT_VERSION, "2");
-      catalog.createTable(id, Lineitem.SCHEMA, PartitionSpec.unpartitioned(), all);
+      builder.withPartitionSpec(PartitionSpec.unpartitioned()).withProperties(all).create();
     }
     return catalog.loadTable(id);
   }

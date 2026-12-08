@@ -59,6 +59,16 @@ public final class Snapshots {
     return Optional.empty();
   }
 
+  /** The current ancestor that loaded S0 ({@link S0Loader}), if any. */
+  public static Optional<Snapshot> s0(Table table) {
+    for (Snapshot snapshot : SnapshotUtil.currentAncestors(table)) {
+      if (snapshot.summary().containsKey(SnapshotKeys.S0_ROW_COUNT)) {
+        return Optional.of(snapshot);
+      }
+    }
+    return Optional.empty();
+  }
+
   /** Makes {@code snapshotId} the current snapshot again; a no-op when it is current already. */
   public static void rollbackTo(Table table, long snapshotId) {
     table.refresh();

@@ -26,6 +26,7 @@ import org.apache.iceberg.CatalogUtil;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.io.FileIO;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -35,7 +36,7 @@ import java.util.Optional;
 
 /**
  * Connections of one run: the Iceberg catalog the test table lives in (the JDBC catalog Fusion also
- * reads) and the Fusion REST API.
+ * reads), a FileIO on the same storage, and the Fusion REST API.
  */
 public final class PerfEnv implements AutoCloseable {
   private static final String JDBC_CATALOG = "org.apache.iceberg.jdbc.JdbcCatalog";
@@ -43,6 +44,7 @@ public final class PerfEnv implements AutoCloseable {
 
   private final PerfConfig config;
   private final Catalog catalog;
+  private final FileIO io;
   private final TableIdentifier tableId;
   private final FusionApi fusion;
 
@@ -52,6 +54,7 @@ public final class PerfEnv implements AutoCloseable {
     this.catalog =
         CatalogUtil.buildIcebergCatalog(
             fusionCatalog(), catalogProperties(config), new Configuration());
+    this.io = CatalogUtil.loadFileIO(S3_FILE_IO, storageProperties(config), new Configuration());
     this.fusion =
         new FusionApi(
             config.require("fusion.url"),
@@ -66,6 +69,11 @@ public final class PerfEnv implements AutoCloseable {
 
   public Catalog catalog() {
     return catalog;
+  }
+
+  /** Reads and writes the storage the catalog's tables live on (datasets, run prefixes). */
+  public FileIO io() {
+    return io;
   }
 
   public TableIdentifier tableId() {
@@ -85,7 +93,7 @@ public final class PerfEnv implements AutoCloseable {
 
   /** A JDBC catalog with S3FileIO, matching the catalog registered in Fusion. */
   private static Map<String, String> catalogProperties(PerfConfig config) {
-    Map<String, String> properties = new HashMap<>();
+    Map<String, String> properties = storageProperties(config);
     properties.put(CatalogProperties.CATALOG_IMPL, JDBC_CATALOG);
     properties.put(CatalogProperties.URI, config.require("catalog.uri"));
     properties.put("jdbc.user", config.require("catalog.jdbc.user"));
@@ -93,18 +101,35 @@ public final class PerfEnv implements AutoCloseable {
     properties.put("jdbc.schema-version", "V1");
     properties.put(CatalogProperties.WAREHOUSE_LOCATION, config.require("catalog.warehouse"));
     properties.put(CatalogProperties.FILE_IO_IMPL, S3_FILE_IO);
-    properties.put("s3.endpoint", config.require("s3.endpoint"));
-    properties.put("s3.path-style-access", "true");
-    properties.put("s3.access-key-id", config.require("s3.access-key-id"));
-    properties.put("s3.secret-access-key", config.require("s3.secret-access-key"));
+    properties.put(CatalogProperties.CACHE_ENABLED, "false");
+    return properties;
+  }
+
+  /**
+   * S3FileIO settings. Without {@code s3.endpoint} it talks to AWS S3; without {@code
+   * s3.access-key-id} it uses the AWS default credentials (for example the variables set by the
+   * workflow's OIDC step).
+   */
+  private static Map<String, String> storageProperties(PerfConfig config) {
+    Map<String, String> properties = new HashMap<>();
+    String endpoint = config.get("s3.endpoint", null);
+    if (endpoint != null) {
+      properties.put("s3.endpoint", endpoint);
+      properties.put("s3.path-style-access", "true");
+    }
+    String accessKey = config.get("s3.access-key-id", null);
+    if (accessKey != null) {
+      properties.put("s3.access-key-id", accessKey);
+      properties.put("s3.secret-access-key", config.require("s3.secret-access-key"));
+    }
     properties.put("client.region", config.require("s3.region"));
     properties.put("http-client.type", "urlconnection");
-    properties.put(CatalogProperties.CACHE_ENABLED, "false");
     return properties;
   }
 
   @Override
   public void close() {
+    io.close();
     if (catalog instanceof Closeable) {
       try {
         ((Closeable) catalog).close();

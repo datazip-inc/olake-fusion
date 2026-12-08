@@ -21,9 +21,11 @@
 package io.olake.fusion.perf.regression;
 
 import io.olake.fusion.perf.core.CompactionResult;
+import io.olake.fusion.perf.core.Dataset;
 import io.olake.fusion.perf.core.PerfConfig;
 import io.olake.fusion.perf.core.PerfEnv;
 import io.olake.fusion.perf.core.PerfException;
+import io.olake.fusion.perf.core.Workload;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.node.ObjectNode;
@@ -40,14 +42,19 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Entry point of the compaction performance regression test.
  *
  * <pre>
- *   --prepare     load S0 and ingest sets 1..n (needs --inputs)
- *   --regression  run each type once from Sn and give the verdict
- *   --all         both
+ *   --prepare        load S0 and ingest sets 1..n into table.name (needs --inputs)
+ *   --regression     run each type once from Sn and give the verdict: on the dataset
+ *                    regression.dataset when set (after the integrity check), otherwise on the
+ *                    --prepare table
+ *   --all            --prepare, then --regression on that table
+ *   --build-dataset  manual, offline: write dataset regression.dataset from dataset.* (needs
+ *                    --inputs)
  * Options:
  *   --config FILE          settings (default tools/fusion-perf/config/regression.properties)
  *   --inputs DIR           output of scripts/prepare_inputs.py
@@ -74,7 +81,10 @@ public final class Main {
     String mode = null;
     for (int i = 0; i < args.length; i++) {
       String arg = args[i];
-      if (arg.equals("--prepare") || arg.equals("--regression") || arg.equals("--all")) {
+      if (arg.equals("--prepare")
+          || arg.equals("--regression")
+          || arg.equals("--all")
+          || arg.equals("--build-dataset")) {
         mode = arg.substring(2);
       } else if (arg.startsWith("--") && i + 1 < args.length) {
         options.put(arg.substring(2), args[++i]);
@@ -84,7 +94,7 @@ public final class Main {
       }
     }
     if (mode == null) {
-      System.err.println("Give --prepare, --regression or --all");
+      System.err.println("Give --prepare, --regression, --all or --build-dataset");
       return 2;
     }
     Path summary = path(options, "summary-file", null);
@@ -99,21 +109,39 @@ public final class Main {
       RegressionSettings settings = RegressionSettings.from(config);
       try (PerfEnv env = new PerfEnv(config)) {
         RegressionRun run = new RegressionRun(env, settings);
-        if (!mode.equals("regression")) {
-          Path inputs = path(options, "inputs", null);
-          if (inputs == null) {
-            throw new PerfException("--prepare needs --inputs DIR");
-          }
-          run.prepare(inputs);
+        if (mode.equals("build-dataset")) {
+          DatasetBuild.build(
+              env,
+              settings,
+              Workload.from(config, "dataset"),
+              config.require("dataset.generator"),
+              env("PERF_TOOL_COMMIT", "unknown"),
+              inputs(options));
         }
-        if (!mode.equals("prepare")) {
-          Map<String, String> fingerprint = settings.fingerprint(env("PERF_ENVIRONMENT", "local"));
+        if (mode.equals("all") && settings.dataset().isPresent()) {
+          throw new PerfException(
+              "--all runs on the --prepare table; leave regression.dataset empty or use --regression");
+        }
+        if (mode.equals("prepare") || mode.equals("all")) {
+          run.prepare(inputs(options), Workload.from(config, "regression").sets());
+        }
+        if (mode.equals("regression") || mode.equals("all")) {
+          Optional<Dataset> dataset =
+              settings.dataset().map(id -> checkedDataset(env, settings, id));
+          Workload workload =
+              dataset.map(Dataset::workload).orElseGet(() -> Workload.from(config, "regression"));
+          Map<String, String> fingerprint =
+              RegressionSettings.fingerprint(
+                  workload, settings.dataset(), env("PERF_ENVIRONMENT", "local"));
           Path baselineFile = path(options, "baseline-file", null);
           Baseline baseline =
               baselineFile == null
                   ? Baseline.empty(fingerprint)
                   : Baseline.read(baselineFile).orElse(Baseline.empty(fingerprint));
-          results = run.compactEachType();
+          results =
+              dataset.isPresent()
+                  ? run.compactDataset(dataset.get(), runId())
+                  : run.compactEachType(workload.sets());
           verdicts.addAll(run.verdicts(results, baseline, fingerprint));
           Path baselineOut = path(options, "baseline-out", null);
           if (baselineOut != null && Verdict.exitCode(verdicts) == 0) {
@@ -179,6 +207,38 @@ public final class Main {
     } catch (IOException e) {
       LOG.error("Failed to write the summary or results: {}", e.getMessage());
     }
+  }
+
+  /** Reads the dataset's description and runs the integrity check; nothing is written. */
+  private static Dataset checkedDataset(PerfEnv env, RegressionSettings settings, String id) {
+    Dataset dataset = Dataset.read(env.io(), settings.datasetLocation() + Dataset.FILE_NAME);
+    if (!dataset.id().equals(id)) {
+      throw new PerfException(
+          "integrity of setup failed: "
+              + Dataset.FILE_NAME
+              + " under "
+              + settings.datasetLocation()
+              + " describes dataset "
+              + dataset.id());
+    }
+    dataset.verify(env.io());
+    return dataset;
+  }
+
+  private static Path inputs(Map<String, String> options) {
+    Path inputs = path(options, "inputs", null);
+    if (inputs == null) {
+      throw new PerfException("--prepare and --build-dataset need --inputs DIR");
+    }
+    return inputs;
+  }
+
+  /** The workflow run (and attempt), or a local timestamp; names the run's table and directory. */
+  private static String runId() {
+    String run = env("GITHUB_RUN_ID", null);
+    return run == null
+        ? "local-" + System.currentTimeMillis()
+        : run + "-" + env("GITHUB_RUN_ATTEMPT", "1");
   }
 
   private static Path path(Map<String, String> options, String key, String defaultValue) {

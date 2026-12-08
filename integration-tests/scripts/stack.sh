@@ -24,6 +24,9 @@
 #   stack.sh up --core     Only Fusion, its Postgres and MinIO, and the Spark optimizer on Kind
 #                          (the performance test, tools/fusion-perf); no Hive catalog
 #   stack.sh down          Remove the containers, volumes, Kind cluster and network
+#   stack.sh down --keep-storage
+#                          The same, but keep the volumes, so MinIO's data (a perf dataset)
+#                          survives for the next `up`
 #   stack.sh logs [dir]    Collect container and Spark pod logs into dir (default: logs)
 #   stack.sh pull          Pull every third-party image the stack needs, skipping those present
 #   stack.sh save <file>   docker save those images into <file>, for CI to cache
@@ -180,7 +183,11 @@ wait_for_init() {
 # Removes everything, including the Kind cluster that kind-setup created through the host
 # Docker socket and so is not compose's to remove.
 down() {
-  compose down -v --remove-orphans
+  if [[ "${1:-}" == "--keep-storage" ]]; then
+    compose down --remove-orphans
+  else
+    compose down -v --remove-orphans
+  fi
   local nodes
   nodes="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$CLUSTER")"
   if [[ -n "$nodes" ]]; then
@@ -212,9 +219,9 @@ logs() {
 
 case "${1:-}" in
   up) up "${2:-}" ;;
-  down) down ;;
+  down) down "${2:-}" ;;
   logs) logs "${2:-}" ;;
   pull) pull ;;
   save) save "${2:-}" ;;
-  *) echo "usage: $0 up [--core]|down|logs [dir]|pull|save <file>" >&2; exit 2 ;;
+  *) echo "usage: $0 up [--core]|down [--keep-storage]|logs [dir]|pull|save <file>" >&2; exit 2 ;;
 esac

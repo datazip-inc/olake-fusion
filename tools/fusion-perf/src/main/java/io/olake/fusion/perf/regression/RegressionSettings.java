@@ -21,31 +21,30 @@
 package io.olake.fusion.perf.regression;
 
 import io.olake.fusion.perf.core.CompactionType;
+import io.olake.fusion.perf.core.Dataset;
 import io.olake.fusion.perf.core.PerfConfig;
-import io.olake.fusion.perf.core.PerfException;
+import io.olake.fusion.perf.core.Workload;
 
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /** The {@code regression.*} settings, checked when the run starts. */
 public final class RegressionSettings {
-  private final double scaleFactor;
-  private final int sets;
-  private final double cdcMix;
   private final double margin;
   private final int historySize;
   private final Duration runTimeout;
   private final List<CompactionType> types;
   private final long targetSizeBytes;
+  private final Optional<String> dataset;
+  private final String datasetRoot;
+  private final String runsRoot;
 
   private RegressionSettings(PerfConfig config) {
-    this.scaleFactor = config.requirePositiveDouble("regression.sf");
-    this.sets = (int) config.requireLong("regression.sets", 1);
-    this.cdcMix = share(config, "regression.cdc-mix");
     this.margin = config.requirePositiveDouble("regression.margin");
     this.historySize = (int) config.requireLong("regression.history-size", 1);
     this.runTimeout = config.requireDuration("regression.run-timeout");
@@ -58,15 +57,14 @@ public final class RegressionSettings {
             .sorted()
             .collect(Collectors.toUnmodifiableList());
     this.targetSizeBytes = config.requireLong("fusion.target-size-bytes", 1);
+    this.dataset = Optional.ofNullable(config.get("regression.dataset", null));
+    this.datasetRoot = dataset.isPresent() ? config.require("regression.dataset-root") : null;
+    this.runsRoot = dataset.isPresent() ? config.require("regression.runs-root") : null;
   }
 
   /** Fails naming the first missing or invalid key. */
   public static RegressionSettings from(PerfConfig config) {
     return new RegressionSettings(config);
-  }
-
-  public int sets() {
-    return sets;
   }
 
   public double margin() {
@@ -89,29 +87,31 @@ public final class RegressionSettings {
     return targetSizeBytes;
   }
 
-  /**
-   * What makes durations comparable: the workload settings and the environment the workflow
-   * describes in {@code PERF_ENVIRONMENT} (runner image, stack config, optimizer parallelism).
-   */
-  public Map<String, String> fingerprint(String environment) {
-    Map<String, String> fingerprint = new LinkedHashMap<>();
-    fingerprint.put("regression.sf", String.valueOf(scaleFactor));
-    fingerprint.put("regression.sets", String.valueOf(sets));
-    fingerprint.put("regression.cdc-mix", String.valueOf(cdcMix));
-    fingerprint.put("environment", environment);
-    return fingerprint;
+  /** The id of the pre-built dataset to run on; empty: the table {@code --prepare} builds. */
+  public Optional<String> dataset() {
+    return dataset;
   }
 
-  private static double share(PerfConfig config, String key) {
-    String value = config.require(key);
-    try {
-      double number = Double.parseDouble(value);
-      if (number >= 0 && number <= 1) {
-        return number;
-      }
-    } catch (NumberFormatException e) {
-      // reported below with the key
-    }
-    throw new PerfException("Invalid value for " + key + ": '" + value + "' (a share from 0 to 1)");
+  /** The dataset's directory; only when {@link #dataset()} is set. */
+  public String datasetLocation() {
+    return Dataset.location(datasetRoot, dataset.orElseThrow());
+  }
+
+  /** The run's directory for its own files, ending in "/"; only when {@link #dataset()} is set. */
+  public String runPrefix(String runId) {
+    return Dataset.location(runsRoot, runId);
+  }
+
+  /**
+   * What makes durations comparable: the workload, the dataset when there is one, and the
+   * environment the workflow describes in {@code PERF_ENVIRONMENT} (runner, stack config, optimizer
+   * parallelism).
+   */
+  public static Map<String, String> fingerprint(
+      Workload workload, Optional<String> dataset, String environment) {
+    Map<String, String> fingerprint = new LinkedHashMap<>(workload.fingerprint());
+    dataset.ifPresent(id -> fingerprint.put("dataset", id));
+    fingerprint.put("environment", environment);
+    return fingerprint;
   }
 }

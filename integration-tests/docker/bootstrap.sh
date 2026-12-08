@@ -23,6 +23,10 @@
 #   API                    REST base URL, e.g. http://fusion:1630/api/ams/v1
 #   OPTIMIZER_PARALLELISM  optimizer parallelism to scale out
 #   SKIP_HIVE_CATALOG      true: do not create olake_hive (the core stack has no metastore)
+#   S3_WAREHOUSE           set: olake_iceberg stores its tables on AWS S3 at this location,
+#                          with AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
+#                          AWS_SESSION_TOKEN (the performance workflow's OIDC credentials),
+#                          instead of on MinIO
 
 set -e
 H='X-Request-Source: Web'
@@ -47,6 +51,44 @@ echo "Scaling out Spark optimizer, parallelism=$OPTIMIZER_PARALLELISM"
 curl -sf -b /tmp/c -X POST "$API/optimize/optimizerGroups/spark-container/optimizers" -H "$H" \
   -H 'Content-Type: application/json' -d "{\"parallelism\":$OPTIMIZER_PARALLELISM}"
 echo
+
+if [ -n "${S3_WAREHOUSE:-}" ]; then
+  # Iceberg's S3FileIO reads the s3.* keys, session token included; Fusion hands the catalog
+  # properties to the optimizer, so it reaches S3 with the same credentials.
+  echo "Creating catalog olake_iceberg on $S3_WAREHOUSE"
+  curl -sf -b /tmp/c -X POST "$API/catalogs" -H "$H" -H 'Content-Type: application/json' -d '{
+      "name":"olake_iceberg",
+      "type":"custom",
+      "optimizerGroup":"spark-container",
+      "tableFormatList":["ICEBERG"],
+      "storageConfig":{
+        "storage.type":"S3",
+        "storage.s3.region":"'"$AWS_REGION"'"
+      },
+      "authConfig":{
+        "auth.type":"custom"
+      },
+      "properties":{
+        "catalog-impl":"org.apache.iceberg.jdbc.JdbcCatalog",
+        "uri":"jdbc:postgresql://10.210.40.20:5432/iceberg",
+        "jdbc.user":"iceberg",
+        "jdbc.password":"password",
+        "jdbc.driver":"org.postgresql.Driver",
+        "jdbc.schema-version":"V1",
+        "warehouse":"'"$S3_WAREHOUSE"'",
+        "io-impl":"org.apache.iceberg.aws.s3.S3FileIO",
+        "client.region":"'"$AWS_REGION"'",
+        "s3.access-key-id":"'"$AWS_ACCESS_KEY_ID"'",
+        "s3.secret-access-key":"'"$AWS_SECRET_ACCESS_KEY"'",
+        "s3.session-token":"'"$AWS_SESSION_TOKEN"'",
+        "cache-enabled":"false"
+      },
+      "tableProperties":{}
+    }'
+  echo
+  echo "Fusion initialised (olake_iceberg on S3, no Hive catalog)."
+  exit 0
+fi
 
 echo "Creating catalog olake_iceberg"
 curl -sf -b /tmp/c -X POST "$API/catalogs" -H "$H" -H 'Content-Type: application/json' -d '{

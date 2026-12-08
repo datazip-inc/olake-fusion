@@ -23,17 +23,20 @@ package io.olake.fusion.perf.regression;
 import io.olake.fusion.perf.core.CompactionEngine;
 import io.olake.fusion.perf.core.CompactionResult;
 import io.olake.fusion.perf.core.CompactionType;
+import io.olake.fusion.perf.core.Dataset;
 import io.olake.fusion.perf.core.FusionCompaction;
 import io.olake.fusion.perf.core.Ingestion;
 import io.olake.fusion.perf.core.InputSets;
 import io.olake.fusion.perf.core.PerfEnv;
 import io.olake.fusion.perf.core.PerfException;
+import io.olake.fusion.perf.core.RunTable;
 import io.olake.fusion.perf.core.S0Loader;
 import io.olake.fusion.perf.core.Snapshots;
 import io.olake.fusion.perf.core.TableSetup;
 import org.apache.iceberg.Files;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.catalog.TableIdentifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,18 +48,12 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * The regression flow: build the workload at Sn once, then run each compaction type once from Sn
- * and compare its duration with the baseline.
+ * The regression flow: get a table at Sn (built by {@code --prepare}, or registered from a
+ * pre-built dataset), then run each compaction type once from Sn and compare its duration with the
+ * baseline.
  */
 public final class RegressionRun {
   private static final Logger LOG = LoggerFactory.getLogger(RegressionRun.class);
-
-  /**
-   * Fusion's dangling delete cleaning commits its own snapshots; off on the test table so the only
-   * commits after Sn are the measured run's.
-   */
-  private static final Map<String, String> TABLE_PROPERTIES =
-      Map.of("clean-dangling-delete-files.enabled", "false");
 
   private final PerfEnv env;
   private final RegressionSettings settings;
@@ -72,21 +69,48 @@ public final class RegressionRun {
    * @param inputs the directory {@code scripts/prepare_inputs.py} wrote
    * @return the Sn snapshot id
    */
-  public long prepare(Path inputs) {
-    Table table = TableSetup.createIfMissing(env.catalog(), env.tableId(), TABLE_PROPERTIES);
+  public long prepare(Path inputs, int sets) {
+    Table table =
+        TableSetup.createIfMissing(env.catalog(), env.tableId(), TableSetup.MAINTENANCE_OFF);
     S0Loader.load(table, Files.localInput(inputs.resolve("lineitem.tbl").toFile()));
-    long sn = Ingestion.applyUpTo(table, InputSets.localDirectory(inputs), settings.sets());
-    LOG.info("{}: Sn (set {}) is snapshot {}", table.name(), settings.sets(), sn);
+    long sn = Ingestion.applyUpTo(table, InputSets.localDirectory(inputs), sets);
+    LOG.info("{}: Sn (set {}) is snapshot {}", table.name(), sets, sn);
     return sn;
   }
 
-  /** Runs each type once from Sn, in the order Minor, Major, Full. */
-  public List<CompactionResult> compactEachType() {
+  /**
+   * Runs each type once from Sn of the {@code --prepare} table, in the order Minor, Major, Full.
+   */
+  public List<CompactionResult> compactEachType(int sets) {
     Table table = env.table().orElseThrow(() -> new PerfException("Sn missing; run --prepare"));
     long sn =
-        Snapshots.ofSet(table, settings.sets())
+        Snapshots.ofSet(table, sets)
             .map(Snapshot::snapshotId)
             .orElseThrow(() -> new PerfException("Sn missing; run --prepare"));
+    return compactFrom(table, sn);
+  }
+
+  /**
+   * Registers this run's table on a checked dataset, runs each type once from Sn, then drops the
+   * table and deletes the run's files.
+   *
+   * @param runId names the run's table and its directory under {@code regression.runs-root}
+   */
+  public List<CompactionResult> compactDataset(Dataset dataset, String runId) {
+    TableIdentifier id =
+        TableIdentifier.of(
+            env.tableId().namespace(),
+            env.tableId().name() + "_" + runId.replaceAll("[^A-Za-z0-9_]", "_"));
+    String runPrefix = settings.runPrefix(runId);
+    try {
+      Table table = RunTable.register(env.catalog(), id, dataset, runPrefix);
+      return compactFrom(table, dataset.snSnapshotId());
+    } finally {
+      RunTable.cleanUp(env.catalog(), env.io(), id, runPrefix);
+    }
+  }
+
+  private List<CompactionResult> compactFrom(Table table, long sn) {
     CompactionEngine fusion =
         new FusionCompaction(
             env.fusion(), env.fusionCatalog(), settings.targetSizeBytes(), settings.runTimeout());
