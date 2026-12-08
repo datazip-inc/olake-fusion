@@ -61,6 +61,13 @@ of** this method when the request has a `token` query parameter. See "Invariants
 - `ForbiddenException`: non-API paths get `index.html`; `/api/ams...` gets
   `ErrorResponse(403, "Please login first")`.
 - `SignatureCheckException`: `ErrorResponse(403, "Signature check failed")`.
+- `IllegalArgumentException` (a failed `Preconditions.checkArgument`) and `ValidationException`
+  (a query parameter of the wrong type): `ErrorResponse(400, e.getMessage())`.
+- `ObjectNotExistsException`: `ErrorResponse(404, e.getMessage())`.
+- `TableServiceUnavailableException` (the table service is not running: starting, not leader, or
+  stopping): `ErrorResponse(503, ...)` **with HTTP status 503**. Every other error is sent with
+  HTTP 200 and its code only in the body; OLake-UI's proxy treats only HTTP 400 and above as a
+  failure, so this one shows as an error with Retry instead of an empty list.
 - Anything else: `ErrorResponse(500, e.getMessage())`.
 - 404 and 500 without an exception get `"page not found!"` / `"internal error!"`
   (`httpServer.error` in `FusionServiceContainer`).

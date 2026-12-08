@@ -23,25 +23,26 @@ package io.olake.fusion.server.dashboard.controller;
 import io.javalin.http.Context;
 import io.olake.fusion.Constants;
 import io.olake.fusion.ServerTableIdentifier;
-import io.olake.fusion.TableFormat;
 import io.olake.fusion.api.CatalogMeta;
 import io.olake.fusion.api.OptimizingService;
 import io.olake.fusion.client.OptimizingClientPools;
 import io.olake.fusion.config.Configurations;
 import io.olake.fusion.process.ProcessStatus;
 import io.olake.fusion.server.catalog.CatalogManager;
-import io.olake.fusion.server.catalog.ServerCatalog;
 import io.olake.fusion.server.dashboard.ServerTableDescriptor;
-import io.olake.fusion.server.dashboard.model.TableMeta;
+import io.olake.fusion.server.dashboard.model.TableListItem;
 import io.olake.fusion.server.dashboard.model.TableOperation;
 import io.olake.fusion.server.dashboard.response.OkResponse;
 import io.olake.fusion.server.dashboard.response.PageResult;
 import io.olake.fusion.server.dashboard.utils.AmsUtil;
 import io.olake.fusion.server.dashboard.utils.HealthInfoUtil;
+import io.olake.fusion.server.health.HealthStatus;
 import io.olake.fusion.server.optimizing.OptimizingStatus;
 import io.olake.fusion.server.persistence.TableRuntimeMeta;
 import io.olake.fusion.server.process.TableProcessMeta;
+import io.olake.fusion.server.table.DefaultTableRuntime;
 import io.olake.fusion.server.table.TableManager;
+import io.olake.fusion.server.table.TableRuntimeProvider;
 import io.olake.fusion.table.TableIdentifier;
 import io.olake.fusion.table.descriptor.ConsumerInfo;
 import io.olake.fusion.table.descriptor.DDLInfo;
@@ -54,7 +55,6 @@ import io.olake.fusion.table.descriptor.PartitionFileBaseInfo;
 import io.olake.fusion.table.descriptor.ServerTableMeta;
 import io.olake.fusion.table.descriptor.TableSummary;
 import io.olake.fusion.table.descriptor.TagOrBranchInfo;
-import org.apache.amoro.shade.guava32.com.google.common.base.Function;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
 import org.apache.amoro.shade.thrift.org.apache.thrift.TException;
 import org.apache.commons.lang3.StringUtils;
@@ -63,32 +63,39 @@ import org.apache.iceberg.SnapshotRef;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /** The controller that handles table requests. */
 public class TableController {
   private static final Logger LOG = LoggerFactory.getLogger(TableController.class);
+  private static final int MAX_PAGE_SIZE = 500;
 
   private final CatalogManager catalogManager;
   private final TableManager tableManager;
   private final ServerTableDescriptor tableDescriptor;
   private final Configurations serviceConfig;
+  private final TableRuntimeProvider tableRuntimeProvider;
 
   public TableController(
       CatalogManager catalogManager,
       TableManager tableManager,
       ServerTableDescriptor tableDescriptor,
-      Configurations serviceConfig) {
+      Configurations serviceConfig,
+      TableRuntimeProvider tableRuntimeProvider) {
     this.catalogManager = catalogManager;
     this.tableManager = tableManager;
     this.tableDescriptor = tableDescriptor;
     this.serviceConfig = serviceConfig;
+    this.tableRuntimeProvider = tableRuntimeProvider;
   }
 
   /**
@@ -343,50 +350,121 @@ public class TableController {
   }
 
   /**
-   * get table list of catalog.db.
+   * Every table across catalogs with its health, filtered, sorted and paged on the server. Rows
+   * come from the in-memory table runtimes; last runs come from one query for the page.
    *
    * @param ctx - context for handling the request and response
    */
   public void getTableList(Context ctx) {
-    String catalog = ctx.pathParam("catalog");
-    String db = ctx.pathParam("db");
-    String keywords = ctx.queryParam("keywords");
+    Set<String> catalogs = commaList(ctx, "catalog");
+    Set<String> databases = commaList(ctx, "db");
+    String search = StringUtils.trimToNull(ctx.queryParam("search"));
+    Set<String> statuses = commaList(ctx, "status");
+    List<String> healthStatuses =
+        List.of(HealthStatus.HEALTHY, HealthStatus.WARNING, HealthStatus.CRITICAL);
     Preconditions.checkArgument(
-        StringUtils.isNotBlank(catalog) && StringUtils.isNotBlank(db),
-        "catalog.database can not be empty in any element");
+        healthStatuses.containsAll(statuses),
+        "status must be one of %s: %s",
+        healthStatuses,
+        statuses);
+    Boolean optimizing = ctx.queryParamAsClass("optimizing", Boolean.class).getOrDefault(null);
+    String source = StringUtils.trimToNull(ctx.queryParam("source"));
+    Preconditions.checkArgument(
+        source == null || "olake".equals(source) || "external".equals(source),
+        "source must be olake or external: %s",
+        source);
+    String sort = StringUtils.defaultIfBlank(ctx.queryParam("sort"), "healthScore");
+    Preconditions.checkArgument(
+        "healthScore".equals(sort) || "dataSize".equals(sort),
+        "sort must be healthScore or dataSize: %s",
+        sort);
+    String order = StringUtils.defaultIfBlank(ctx.queryParam("order"), "asc");
+    Preconditions.checkArgument(
+        "asc".equals(order) || "desc".equals(order), "order must be asc or desc: %s", order);
+    Set<String> include = commaList(ctx, "include");
+    Preconditions.checkArgument(
+        include.stream().allMatch("problems"::equals), "include must be problems: %s", include);
+    int page = ctx.queryParamAsClass("page", Integer.class).getOrDefault(1);
+    int pageSize = ctx.queryParamAsClass("pageSize", Integer.class).getOrDefault(50);
+    Preconditions.checkArgument(page >= 1, "page must be 1 or more");
+    Preconditions.checkArgument(
+        pageSize >= 1 && pageSize <= MAX_PAGE_SIZE,
+        "pageSize must be between 1 and %s",
+        MAX_PAGE_SIZE);
 
-    ServerCatalog serverCatalog = catalogManager.getServerCatalog(catalog);
-    Function<TableFormat, String> formatToType =
-        format -> {
-          if (TableFormat.ICEBERG.equals(format)) {
-            return TableMeta.TableType.ICEBERG.toString();
-          } else {
-            return String.valueOf(format);
-          }
-        };
-
-    List<TableMeta> tables =
-        serverCatalog.listTables(db).stream()
-            .map(
-                idWithFormat ->
-                    new TableMeta(
-                        idWithFormat.getIdentifier().getTableName(),
-                        formatToType.apply(idWithFormat.getTableFormat())))
-            // Sort by table format and table name
-            .sorted(
-                (table1, table2) -> {
-                  if (Objects.equals(table1.getType(), table2.getType())) {
-                    return table1.getName().compareTo(table2.getName());
-                  } else {
-                    return table1.getType().compareTo(table2.getType());
-                  }
-                })
+    String needle = search == null ? null : search.toLowerCase(Locale.ROOT);
+    List<DefaultTableRuntime> tables =
+        tableRuntimeProvider.listIcebergRuntimes(catalogs).stream()
+            .filter(
+                t ->
+                    databases.isEmpty() || databases.contains(t.getTableIdentifier().getDatabase()))
+            .filter(
+                t ->
+                    needle == null
+                        || (t.getTableIdentifier().getDatabase()
+                                + "."
+                                + t.getTableIdentifier().getTableName())
+                            .toLowerCase(Locale.ROOT)
+                            .contains(needle))
+            .filter(
+                t ->
+                    statuses.isEmpty()
+                        || statuses.contains(
+                            TableListItem.healthStatus(t.store().getTableSummary())))
+            .filter(t -> optimizing == null || t.getOptimizingConfig().isEnabled() == optimizing)
+            .filter(t -> source == null || t.isOlakeCreated() == "olake".equals(source))
+            .sorted(listOrder(sort, "desc".equals(order)))
             .collect(Collectors.toList());
-    ctx.json(
-        OkResponse.of(
-            tables.stream()
-                .filter(t -> StringUtils.isBlank(keywords) || t.getName().contains(keywords))
-                .collect(Collectors.toList())));
+
+    int offset = (page - 1) * pageSize;
+    List<DefaultTableRuntime> pageTables =
+        tables.subList(Math.min(offset, tables.size()), Math.min(offset + pageSize, tables.size()));
+    Map<Long, Map<String, TableListItem.LastRun>> lastRuns =
+        tableDescriptor.getLastRuns(
+            pageTables.stream()
+                .map(t -> t.getTableIdentifier().getId())
+                .collect(Collectors.toList()));
+    boolean withProblems = include.contains("problems");
+    List<TableListItem> items =
+        pageTables.stream()
+            .map(
+                t ->
+                    new TableListItem(
+                        t,
+                        lastRuns.getOrDefault(
+                            t.getTableIdentifier().getId(), TableListItem.noRuns()),
+                        withProblems ? HealthInfoUtil.problems(t.getTableHealth()) : null))
+            .collect(Collectors.toList());
+    ctx.json(OkResponse.of(PageResult.of(items, tables.size())));
+  }
+
+  /** A comma list query parameter as a set, blank items dropped; empty when it is absent. */
+  private static Set<String> commaList(Context ctx, String name) {
+    return Arrays.stream(StringUtils.defaultString(ctx.queryParam(name)).split(","))
+        .map(String::trim)
+        .filter(StringUtils::isNotEmpty)
+        .collect(Collectors.toCollection(LinkedHashSet::new));
+  }
+
+  // tables not checked yet sort last in either order; ties by catalog.db.table
+  private static Comparator<DefaultTableRuntime> listOrder(String sort, boolean desc) {
+    Comparator<DefaultTableRuntime> order =
+        "dataSize".equals(sort)
+            ? Comparator.comparingLong(DefaultTableRuntime::getDataSize)
+            : Comparator.comparing(
+                (DefaultTableRuntime t) ->
+                    t.getTableHealth() == null ? null : t.getTableHealth().getScore(),
+                Comparator.nullsLast(
+                    desc
+                        ? Comparator.<Integer>reverseOrder()
+                        : Comparator.<Integer>naturalOrder()));
+    if (desc && "dataSize".equals(sort)) {
+      order = order.reversed();
+    }
+    return order
+        .thenComparing(t -> t.getTableIdentifier().getCatalog())
+        .thenComparing(t -> t.getTableIdentifier().getDatabase())
+        .thenComparing(t -> t.getTableIdentifier().getTableName());
   }
 
   /**

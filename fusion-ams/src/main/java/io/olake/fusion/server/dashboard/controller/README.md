@@ -79,7 +79,7 @@ All paths are under `/api/ams/v1`. "OLake-UI" marks routes OLake-UI's backend ca
 | `GET /catalogs/metastore/{type}/table-formats` | `getMetastoreTableFormats` | format names allowed for this type (always `["ICEBERG"]` for a listed type) | |
 | `GET /catalogs/metastore/{type}/storage-types` | `getMetastoreStorageTypes` | storage types allowed for this type | |
 | `GET /catalogs/{catalog}/databases?keywords=` | `TableController.getDatabaseList` | list of names | yes (forwarded) |
-| `GET /catalogs/{catalog}/databases/{db}/tables?keywords=` | `TableController.getTableList` | list of `TableMeta {name, type}` | yes |
+| `GET /tables?catalog=&db=&search=&status=&optimizing=&source=&sort=&order=&include=&page=&pageSize=` | `TableController.getTableList` | API 2: `PageResult<TableListItem>` of every Iceberg table across catalogs, from the in-memory table runtimes. `catalog` and `db` are exact-match comma lists (`db` is the database name); `search` matches `db.table`, any case; `status` is a comma list of `HEALTHY`, `WARNING`, `CRITICAL`; `optimizing` `true` or `false`; `source` `olake` or `external`; `sort` `healthScore` (default) or `dataSize`, tables not checked yet last; `order` `asc` (default) or `desc`; `include=problems` adds each row's Warning and Critical checks; `pageSize` default 50. Invalid values return 400. Replaces `GET /catalogs/{catalog}/databases/{db}/tables`, which is removed | yes |
 
 **Tables** (`TableController`, prefix `/tables/catalogs/{catalog}/dbs/{db}/tables/{table}`).
 List endpoints take `page` (default 1) and `pageSize` (default 20) and return `PageResult`.

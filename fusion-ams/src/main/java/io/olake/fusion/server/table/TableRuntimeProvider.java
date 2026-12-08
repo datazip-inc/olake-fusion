@@ -24,7 +24,6 @@ import io.olake.fusion.TableFormat;
 import io.olake.fusion.TableRuntime;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -41,22 +40,33 @@ public class TableRuntimeProvider {
     this.tableService = tableService;
   }
 
-  /** The table's runtime; null when it is unknown or the table service is not running. */
-  public DefaultTableRuntime getRuntime(long tableId) {
+  /**
+   * The running table service; TableServiceUnavailableException when there is none, so a caller
+   * never mistakes "not running" for "no tables".
+   */
+  private TableService runningService() {
     TableService service = tableService.get();
-    TableRuntime runtime = service == null ? null : service.getRuntime(tableId);
+    if (service == null) {
+      throw new TableServiceUnavailableException();
+    }
+    return service;
+  }
+
+  /**
+   * The table's runtime; null when it is unknown. TableServiceUnavailableException when the table
+   * service is not running.
+   */
+  public DefaultTableRuntime getRuntime(long tableId) {
+    TableRuntime runtime = runningService().getRuntime(tableId);
     return runtime instanceof DefaultTableRuntime ? (DefaultTableRuntime) runtime : null;
   }
 
   /**
    * The runtimes of the Iceberg tables in the given catalogs; null or empty means every catalog.
+   * TableServiceUnavailableException when the table service is not running.
    */
   public List<DefaultTableRuntime> listIcebergRuntimes(Collection<String> catalogs) {
-    TableService service = tableService.get();
-    if (service == null) {
-      return Collections.emptyList();
-    }
-    return service.listRuntimes().stream()
+    return runningService().listRuntimes().stream()
         .filter(r -> r instanceof DefaultTableRuntime)
         .filter(r -> TableFormat.ICEBERG.equals(r.getFormat()))
         .filter(

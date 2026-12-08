@@ -27,7 +27,7 @@ getter name is a JSON field that Fusion's web UI or OLake-UI may read.
 | `LatestSessionInfo` | `{sessionId, sql}` of the last terminal run | `TerminalManager` |
 | `SqlExample` | Enum of example SQL snippets (`CreateTable`, `DeleteTable`, ...) | `TerminalController` |
 | `SqlStatus` | Enum `CREATED`..`CANCELED` with display names | `LogInfo`, `SqlResult` |
-| `TableMeta` | `{name, type}` row of the table list; `TableType` enum with the single value `ICEBERG` | `TableController.getTableList` (OLake-UI) |
+| `TableListItem` | Row of the tables list (API 2): `catalog`, `db`, `table`, `healthScore`, `healthStatus`, `dataSize`, `olakeCreated`, `optimizingEnabled`, `cleanupEnabled`, `lastRuns` (`minor`, `major`, `full`, `expiry` to `{status, finishTime, processId}`), `problems` (with `include=problems`) | `TableController.getTableList` (OLake-UI) |
 | `TableOperation` | `{ts, operation}`; `buildFromDDLInfo` | `TableController.getTableOperations` |
 | `TableBasicInfo`, `TableStatistics` | Internal statistics holders for table detail | `MixedAndIcebergTableDescriptor`, `TableStatCollector` |
 | `TableOptimizingInfo` | Row of `GET /optimize/optimizerGroups/{group}/tables`: `tableName`, `optimizeStatus`, `duration`, `fileCount`, `fileSize`, `quota`, `quotaOccupation`, `groupName` | `OptimizingUtil`, `DefaultTableManager`, `OptimizerGroupController` |
@@ -48,12 +48,10 @@ Instances are created per request or per overview refresh. No shared state.
 
 ## Contracts
 
-- JSON field names come from getter names. `TableMeta` has public fields `name`, `type`.
+- JSON field names come from getter names.
 - OLake-UI depends on: `ApiTokens.apikey` and `.secret`, `SessionInfo.sessionId`,
-  `LogInfo.logStatus` and `.logs`, `TableMeta.name` and `.type` (the table list), and the
+  `LogInfo.logStatus` and `.logs`, the `TableListItem` fields (the table list), and the
   `CatalogRegisterInfo` field names it posts. Do not rename these.
-- `TableMeta.type` for Iceberg tables is `ICEBERG` (`TableController.getTableList` maps
-  `TableFormat.ICEBERG` to `TableMeta.TableType.ICEBERG.toString()`).
 
 ## Extending or changing it
 
