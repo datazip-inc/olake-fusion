@@ -21,70 +21,47 @@
 package io.olake.fusion.perf.core;
 
 import org.apache.iceberg.Table;
-import org.apache.iceberg.TableProperties;
-import org.apache.iceberg.UpdateProperties;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
-import org.apache.iceberg.io.FileIO;
-import org.apache.iceberg.io.SupportsPrefixOperations;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * One run's table on top of a {@link Dataset}: registered from the dataset's Sn metadata, with
- * every new file (compaction output, commit and rollback metadata) under the run's own prefix, so
- * the dataset is only read.
+ * One run's table on top of a {@link Dataset}: registered from the dataset's Sn metadata and left
+ * as it is otherwise, so Fusion reads, writes and commits under the dataset's location as it does
+ * for any table. The dataset's Sn metadata file is never changed, so every run registers from the
+ * same Sn.
  */
 public final class RunTable {
   private static final Logger LOG = LoggerFactory.getLogger(RunTable.class);
 
   private RunTable() {}
 
-  /**
-   * Registers {@code id} at the dataset's Sn and redirects its writes to {@code runPrefix}.
-   *
-   * @param runPrefix the run's directory, ending in "/"
-   */
-  public static Table register(
-      Catalog catalog, TableIdentifier id, Dataset dataset, String runPrefix) {
+  /** Registers {@code id} at the dataset's Sn. */
+  public static Table register(Catalog catalog, TableIdentifier id, Dataset dataset) {
     TableSetup.createNamespaceIfMissing(catalog, id);
     Table table = catalog.registerTable(id, dataset.snMetadataLocation());
-    UpdateProperties update =
-        table
-            .updateProperties()
-            .set(TableProperties.WRITE_DATA_LOCATION, runPrefix + "data")
-            .set(TableProperties.WRITE_METADATA_LOCATION, runPrefix + "metadata");
-    TableSetup.MAINTENANCE_OFF.forEach(update::set);
-    update.commit();
     LOG.info(
-        "{}: registered from dataset {} at snapshot {}; writes go to {}",
+        "{}: registered from dataset {} at snapshot {}",
         table.name(),
         dataset.id(),
-        dataset.snSnapshotId(),
-        runPrefix);
+        dataset.snSnapshotId());
     return table;
   }
 
   /**
-   * Drops the run's table (its files stay) and deletes the run's prefix. A failure is logged, not
-   * thrown: it does not change the run's result, and the bucket's lifecycle rule removes leftovers.
+   * Rolls the table back to Sn after the run. A failure is logged, not thrown: it does not change
+   * the run's result, and the next run registers from the dataset's Sn metadata anyway.
    */
-  public static void cleanUp(Catalog catalog, FileIO io, TableIdentifier id, String runPrefix) {
+  public static void rollBackToSn(Table table, Dataset dataset) {
     try {
-      catalog.dropTable(id, false);
+      Snapshots.rollbackTo(table, dataset.snSnapshotId());
     } catch (RuntimeException e) {
-      LOG.warn("{}: failed to drop the run table: {}", id, e.getMessage());
-    }
-    if (!(io instanceof SupportsPrefixOperations)) {
       LOG.warn(
-          "{}: {} cannot delete by prefix; {} is left", id, io.getClass().getName(), runPrefix);
-      return;
-    }
-    try {
-      ((SupportsPrefixOperations) io).deletePrefix(runPrefix);
-      LOG.info("{}: deleted {}", id, runPrefix);
-    } catch (RuntimeException e) {
-      LOG.warn("{}: failed to delete {}: {}", id, runPrefix, e.getMessage());
+          "{}: failed to roll back to snapshot {}: {}",
+          table.name(),
+          dataset.snSnapshotId(),
+          e.getMessage());
     }
   }
 }

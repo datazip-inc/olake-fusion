@@ -91,22 +91,21 @@ public final class RegressionRun {
   }
 
   /**
-   * Registers this run's table on a checked dataset, runs each type once from Sn, then drops the
-   * table and deletes the run's files.
+   * Registers this run's table on a checked dataset, runs each type once from Sn, then rolls the
+   * table back to Sn. The table is not dropped and the run's files are not deleted.
    *
-   * @param runId names the run's table and its directory under {@code regression.runs-root}
+   * @param runId names the run's table
    */
   public List<CompactionResult> compactDataset(Dataset dataset, String runId) {
     TableIdentifier id =
         TableIdentifier.of(
             env.tableId().namespace(),
             env.tableId().name() + "_" + runId.replaceAll("[^A-Za-z0-9_]", "_"));
-    String runPrefix = settings.runPrefix(runId);
+    Table table = RunTable.register(env.catalog(), id, dataset);
     try {
-      Table table = RunTable.register(env.catalog(), id, dataset, runPrefix);
       return compactFrom(table, dataset.snSnapshotId());
     } finally {
-      RunTable.cleanUp(env.catalog(), env.io(), id, runPrefix);
+      RunTable.rollBackToSn(table, dataset);
     }
   }
 
@@ -116,8 +115,15 @@ public final class RegressionRun {
             env.fusion(), env.fusionCatalog(), settings.targetSizeBytes(), settings.runTimeout());
     List<CompactionResult> results = new ArrayList<>();
     for (CompactionType type : settings.types()) {
-      Snapshots.rollbackTo(table, sn);
-      results.add(fusion.compactOnce(table, type));
+      try {
+        Snapshots.rollbackTo(table, sn);
+        results.add(fusion.compactOnce(table, type));
+      } catch (PerfException e) {
+        // Keep the types already run; the types after this one are not run.
+        LOG.error("{}: {} failed: {}", table.name(), type, e.getMessage());
+        results.add(CompactionResult.failed(type, null, e.getMessage()));
+        break;
+      }
     }
     return results;
   }

@@ -42,7 +42,6 @@ public final class RegressionSettings {
   private final long targetSizeBytes;
   private final Optional<String> dataset;
   private final String datasetRoot;
-  private final String runsRoot;
 
   private RegressionSettings(PerfConfig config) {
     this.margin = config.requirePositiveDouble("regression.margin");
@@ -59,7 +58,6 @@ public final class RegressionSettings {
     this.targetSizeBytes = config.requireLong("fusion.target-size-bytes", 1);
     this.dataset = Optional.ofNullable(config.get("regression.dataset", null));
     this.datasetRoot = dataset.isPresent() ? config.require("regression.dataset-root") : null;
-    this.runsRoot = dataset.isPresent() ? config.require("regression.runs-root") : null;
   }
 
   /** Fails naming the first missing or invalid key. */
@@ -95,11 +93,6 @@ public final class RegressionSettings {
   /** The dataset's directory; only when {@link #dataset()} is set. */
   public String datasetLocation() {
     return Dataset.location(datasetRoot, dataset.orElseThrow());
-  }
-
-  /** The run's directory for its own files, ending in "/"; only when {@link #dataset()} is set. */
-  public String runPrefix(String runId) {
-    return Dataset.location(runsRoot, runId);
   }
 
   /**

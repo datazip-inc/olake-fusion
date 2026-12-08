@@ -7,9 +7,12 @@ rebuilt later on the same core.
 
 The workload is a pre-built **dataset**: a TPC-H `lineitem` table at Sn (S0 plus `n` CDC sets),
 written once by hand with `--build-dataset` and stored under `<regression.dataset-root><id>/` with a
-`dataset.json` that describes it. A run never writes to the dataset: it checks it (the integrity
-check), registers its own table on the dataset's Sn metadata, sends every new file to
-`<regression.runs-root><run id>/`, and drops that table and deletes that directory at the end.
+`dataset.json` that describes it. A run checks it (the integrity check), registers its own table
+on the dataset's Sn metadata, and lets Fusion compact it as any table: every read, write and commit
+happens under the dataset's location, as in production. At the end the run rolls its table back to
+Sn. The table stays registered and the files the run wrote stay in the dataset's directory; they
+are not referenced by Sn, so the next run, registering from the same Sn metadata, does not see
+them.
 
 - `io.olake.fusion.perf.core`: reusable building blocks: config, S0 load, CDC ingestion (TPC-H RF1
   inserts, RF3 updates as equality delete + insert), Fusion API, on-demand Fusion compaction
@@ -35,9 +38,9 @@ ends with `ERROR  setup  repository variables not set: ...`:
 
 | Variable | Meaning |
 | --- | --- |
-| `PERF_AWS_ROLE_ARN` | IAM role the workflow assumes through GitHub OIDC: read on `datasets/`, read, write and delete on `runs/`; maximum session at least 4 hours |
+| `PERF_AWS_ROLE_ARN` | IAM role the workflow assumes through GitHub OIDC: read, write and list on `datasets/` and `warehouse/`; maximum session at least 4 hours |
 | `PERF_AWS_REGION` | Region of the bucket |
-| `PERF_BUCKET` | Bucket with `datasets/<id>/` and `runs/<run id>/`; give `runs/` a lifecycle rule (for example delete after 2 days) for runs killed before their clean-up |
+| `PERF_BUCKET` | Bucket with `datasets/<id>/` (runs commit into it) and `warehouse/` (the catalog's default location) |
 | `PERF_DATASET` | Dataset id to run on |
 | `PERF_RUNNER` | Runner label, default `ubuntu-latest`. A self-hosted runner in the bucket's region keeps S3 traffic out of the measured durations |
 
@@ -76,7 +79,6 @@ config or the optimizer parallelism start a new baseline.
 | --- | --- | --- |
 | `regression.dataset` | empty | Dataset id to run on; empty: the table `--prepare` builds (`table.name`) |
 | `regression.dataset-root` | `s3://warehouse/perf/datasets/` | Where datasets live |
-| `regression.runs-root` | `s3://warehouse/perf/runs/` | Where each run writes its own files |
 | `regression.sf` | 0.1 | TPC-H scale factor of the `--prepare` table (0.1 is about 600k rows) |
 | `regression.sets` | 20 | CDC sets ingested after S0 by `--prepare`; compaction runs on the last one's snapshot (Sn) |
 | `regression.cdc-mix` | 0.4 | Share of RF1 insert rows per set; the rest are RF3 updates |
@@ -111,7 +113,7 @@ It writes the table and `dataset.json` under `<regression.dataset-root><id>/`, c
 drops the build table from the catalog (the files stay). Rerun after a failure: it resumes after
 the last applied set. Build in a MinIO bucket named like the S3 bucket: Iceberg metadata holds
 absolute paths (`s3://<bucket>/...`), so the dataset can then be copied to S3 unchanged
-(`aws s3 sync`). Then make `datasets/` read-only for the CI role.
+(`aws s3 sync`).
 
 ## Try phase: several cycles on a fresh stack each
 
@@ -132,7 +134,7 @@ make integration-test-build integration-test-images
 ./mvnw -q -Pfusion-perf,skip-dashboard-build -Drat.skip=true -DskipTests \
   -pl tools/fusion-perf package dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
 
-# 2. Inputs: small synthetic data for a quick run (CI uses TPC-H dbgen; see the workflow)
+# 2. Inputs: small synthetic data for a quick run (CI runs on a pre-built dataset instead; see "Build a dataset")
 python3 tools/fusion-perf/scripts/prepare_inputs.py --synthetic --s0-rows 20000 --sets 20 \
   --sf 0.1 --out /tmp/perf-inputs
 

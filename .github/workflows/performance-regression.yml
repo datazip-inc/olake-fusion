@@ -26,10 +26,11 @@
 # artifact. A manual run, on any branch, compares with master's baseline and never saves one.
 #
 # Repository variables (Settings > Secrets and variables > Actions > Variables):
-#   PERF_AWS_ROLE_ARN  IAM role assumed through GitHub OIDC: read on datasets/, read, write and
-#                      delete on runs/; its maximum session must be at least 4 hours
+#   PERF_AWS_ROLE_ARN  IAM role assumed through GitHub OIDC: read, write and list on datasets/ and
+#                      warehouse/; its maximum session must be at least 4 hours
 #   PERF_AWS_REGION    region of the bucket
-#   PERF_BUCKET        bucket holding datasets/<id>/ and runs/<run id>/
+#   PERF_BUCKET        bucket holding datasets/<id>/ (runs commit into it) and warehouse/ (the
+#                      catalog's default location)
 #   PERF_DATASET       dataset id to run on (built by hand with --build-dataset)
 #   PERF_RUNNER        runner label (default ubuntu-latest); a self-hosted runner in the bucket's
 #                      region keeps S3 traffic out of the measured durations
@@ -149,20 +150,21 @@ jobs:
           s3.endpoint=
           s3.access-key-id=
           s3.region=$PERF_AWS_REGION
-          catalog.warehouse=s3://$PERF_BUCKET/runs/
+          catalog.warehouse=s3://$PERF_BUCKET/warehouse/
           regression.dataset=$PERF_DATASET
           regression.dataset-root=s3://$PERF_BUCKET/datasets/
-          regression.runs-root=s3://$PERF_BUCKET/runs/
           EOF
 
       # bootstrap.sh registers olake_iceberg on S3 with these credentials (S3_WAREHOUSE set).
       - name: Start the core stack
         env:
-          S3_WAREHOUSE: s3://${{ vars.PERF_BUCKET }}/runs/
+          S3_WAREHOUSE: s3://${{ vars.PERF_BUCKET }}/warehouse/
         run: ./integration-tests/scripts/stack.sh up --core
 
       # No artifact (or only expired ones): no file, so every type is a first run. Any API error
-      # fails the run instead, so an outage never resets the baseline silently.
+      # fails the run instead, so an outage never resets the baseline silently. Only artifacts of
+      # runs on this repository's branch count: a fork's pull request run can upload an artifact
+      # of the same name.
       - name: Fetch the baseline
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,7 +175,10 @@ jobs:
             exit 2
           }
           id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=performance-baseline-$BASELINE_BRANCH&per_page=100" \
-            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .id // empty')" \
+            --jq '[.artifacts[] | select(.expired == false
+                    and .workflow_run.head_repository_id == .workflow_run.repository_id
+                    and .workflow_run.head_branch == env.BASELINE_BRANCH)]
+                  | sort_by(.created_at) | last | .id // empty')" \
             || fail "cannot list artifacts"
           if [[ -z "$id" ]]; then
             echo "No baseline for $BASELINE_BRANCH: first run."

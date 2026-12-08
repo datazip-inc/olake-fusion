@@ -185,7 +185,8 @@ public final class FusionCompaction implements CompactionEngine {
   }
 
   /**
-   * Polls the table's new processes, oldest first, until {@code done} holds for them.
+   * Polls the table's new processes, oldest first, until {@code done} holds for them. A failed call
+   * (Fusion restarting, for example) is retried until the deadline.
    *
    * @return the new processes, or null at the deadline
    */
@@ -195,8 +196,16 @@ public final class FusionCompaction implements CompactionEngine {
       Predicate<FusionProcess> isNew,
       Predicate<List<FusionProcess>> done) {
     while (Instant.now().isBefore(deadline)) {
+      List<FusionProcess> processes;
+      try {
+        processes = fusion.optimizingProcesses(catalog, id);
+      } catch (PerfException e) {
+        LOG.warn("{}: polling Fusion failed, retrying: {}", id, e.getMessage());
+        sleep();
+        continue;
+      }
       List<FusionProcess> fresh =
-          fusion.optimizingProcesses(catalog, id).stream()
+          processes.stream()
               .filter(isNew)
               .sorted(Comparator.comparing(process -> Long.parseLong(process.processId())))
               .collect(Collectors.toList());
