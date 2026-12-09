@@ -32,7 +32,6 @@ import org.apache.iceberg.ContentFile;
 import org.apache.iceberg.FileScanTask;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.StaticTableOperations;
-import org.apache.iceberg.Table;
 import org.apache.iceberg.data.IcebergGenerics;
 import org.apache.iceberg.data.Record;
 import org.apache.iceberg.io.CloseableIterable;
@@ -138,9 +137,9 @@ class BuildDatasetTest {
     assertTrue(metadata.startsWith(location + "metadata/"), metadata);
     assertTrue(io.newInputFile(metadata).exists(), metadata + " is not in MinIO");
 
-    Table table = new BaseTable(new StaticTableOperations(metadata, io), "dataset");
+    BaseTable table = new BaseTable(new StaticTableOperations(metadata, io), "dataset");
     assertEquals(sn, table.currentSnapshot().snapshotId());
-    assertEquals("2", table.properties().get("format-version"));
+    assertEquals(2, table.operations().current().formatVersion());
     assertEquals("test generator", table.properties().get("perf.generator"));
 
     // S0, then one commit per set; each set's RF3 keys are one equality-delete file

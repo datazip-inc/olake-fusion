@@ -130,13 +130,22 @@ fetch_and_build_generator() {
     (cd "$DBGEN_HOME" && bash -c "$build")
   else
     if [[ ! -f "$DBGEN_HOME/Makefile" && -f "$DBGEN_HOME/makefile.suite" ]]; then
-      sed -e 's/^CC[[:space:]]*=.*/CC = gcc/' \
+      sed -e 's/^CC[[:space:]]*=.*/CC = cc/' \
           -e 's/^DATABASE[[:space:]]*=.*/DATABASE = ORACLE/' \
           -e 's/^MACHINE[[:space:]]*=.*/MACHINE = LINUX/' \
           -e 's/^WORKLOAD[[:space:]]*=.*/WORKLOAD = TPCH/' \
           "$DBGEN_HOME/makefile.suite" > "$DBGEN_HOME/Makefile"
     fi
-    make -C "$DBGEN_HOME" dbgen
+    # dbgen is pre-C99 code: GCC 15 and later default to C23 and reject it, so build it as gnu89.
+    # macOS has no <malloc.h> (bm_utils.c, varsub.c include it); a one-line stand-in gives them
+    # <stdlib.h>, which declares everything they use. Both leave the generated data unchanged.
+    local cc="${CC:-cc} -std=gnu89"
+    if ! echo '#include <malloc.h>' | ${CC:-cc} -E -x c - >/dev/null 2>&1; then
+      mkdir -p "$DBGEN_HOME/.malloc-shim"
+      echo '#include <stdlib.h>' > "$DBGEN_HOME/.malloc-shim/malloc.h"
+      cc="$cc -I$DBGEN_HOME/.malloc-shim"
+    fi
+    make -C "$DBGEN_HOME" CC="$cc" dbgen
   fi
   [[ -x "$DBGEN_HOME/dbgen" ]] || die "the build did not produce $DBGEN_HOME/dbgen"
 }
@@ -146,21 +155,25 @@ generate() {
   local out="$WORK/generated"
   rm -rf "$out"
   mkdir -p "$out"
-  # DSS_CONFIG: where dists.dss is; DSS_PATH: where the .tbl files go
-  (cd "$DBGEN_HOME" && DSS_CONFIG="$DBGEN_HOME" DSS_PATH="$out" ./dbgen -f -s "$SF" -T L)
-  (cd "$DBGEN_HOME" && DSS_CONFIG="$DBGEN_HOME" DSS_PATH="$out" ./dbgen -f -s "$SF" -U "$SETS")
+  # dbgen runs in the output directory with its defaults (dists.dss and the .tbl files in "."),
+  # not DSS_PATH: it builds an update file's path in a 128-byte buffer (print.c), so a long
+  # DSS_PATH overflows it and dbgen crashes or writes nothing.
+  cp "$DBGEN_HOME/dists.dss" "$out/"
+  (cd "$out" && "$DBGEN_HOME/dbgen" -f -s "$SF" -T L)
+  (cd "$out" && "$DBGEN_HOME/dbgen" -f -s "$SF" -U "$SETS")
   [[ -f "$out/lineitem.tbl" ]] || die "the generator wrote no lineitem.tbl into $out"
   for k in $(seq 1 "$SETS"); do
     [[ -f "$out/lineitem.tbl.u$k" ]] || die "the generator wrote no lineitem.tbl.u$k into $out"
   done
 }
 
+# Prints the classpath, and nothing else on stdout: it is used as $(classpath).
 classpath() {
   local file="${CLASSPATH_FILE:-$WORK/classpath.txt}"
   if [[ ! -s "$file" ]]; then
-    echo "Resolving the perf module's dependencies into $file"
+    echo "Resolving the perf module's dependencies into $file" >&2
     (cd "$REPO_DIR" && ./mvnw -B -q -Pfusion-perf,skip-dashboard-build -pl tools/fusion-perf \
-      dependency:build-classpath -Dmdep.outputFile="$file")
+      dependency:build-classpath -Dmdep.outputFile="$file") >&2
   fi
   cat "$file"
 }
@@ -188,7 +201,8 @@ args=(--inputs "$INPUTS" --location "$LOCATION" --sets "$SETS" --region "$REGION
 if [[ -n "$S3_ENDPOINT" ]]; then
   args+=(--s3-endpoint "$S3_ENDPOINT")
 fi
+CLASSPATH_VALUE="$(classpath)"
 echo "Writing the dataset to $LOCATION"
-java -cp "$(classpath)" "$SCRIPT_DIR/BuildDataset.java" "${args[@]}" | tee "$WORK/variables.txt"
+java -cp "$CLASSPATH_VALUE" "$SCRIPT_DIR/BuildDataset.java" "${args[@]}" | tee "$WORK/variables.txt"
 echo
 echo "Set these repository variables (also in $WORK/variables.txt)."

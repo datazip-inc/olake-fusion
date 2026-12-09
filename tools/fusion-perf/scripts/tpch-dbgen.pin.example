@@ -30,11 +30,14 @@ DBGEN_SOURCE=
 DBGEN_REF=
 # .zip only, optional: sha256 of the file, checked when set
 DBGEN_SHA256=
-# Directory inside the source that holds dbgen's sources and dists.dss
-# (TPC's official zip: "TPC-H V3.0.1/dbgen")
+# Directory inside the source that holds dbgen's sources and dists.dss (TPC's official tools,
+# unpacked: DBGEN_SOURCE=/path/to/TPC-H V3.0.1 and DBGEN_DIR=dbgen; as the zip:
+# DBGEN_DIR=TPC-H V3.0.1/dbgen)
 DBGEN_DIR=dbgen
 # Name and version, recorded in the dataset table's perf.generator property
-DBGEN_NAME=TPC-H dbgen 3.0.1
-# Build command, run in DBGEN_DIR. Empty: `make dbgen`, after writing a Makefile from
-# makefile.suite (CC=gcc, DATABASE=ORACLE, MACHINE=LINUX, WORKLOAD=TPCH) when there is none.
+DBGEN_NAME=TPC-H Tools v3.0.1 (dbgen 3.0.0)
+# Build command, run in DBGEN_DIR. Empty: writes a Makefile from makefile.suite when there is none
+# (DATABASE=ORACLE, MACHINE=LINUX, WORKLOAD=TPCH) and runs `make dbgen` as gnu89 C, with a
+# <malloc.h> stand-in where the system has none (macOS). That builds TPC's official tools
+# unchanged on Linux and macOS, with the same output on both.
 DBGEN_BUILD=
