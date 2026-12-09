@@ -53,18 +53,26 @@ import java.util.Map;
  *   --config FILE          settings (default tools/fusion-perf/config/regression.properties)
  *   --baseline-file FILE   baseline to compare with; missing file: first run
  *   --baseline-out FILE    where the updated baseline is written, only on exit code 0
- *   --summary-file FILE    the verdict lines are appended here (for example $GITHUB_STEP_SUMMARY)
+ *   --summary-file FILE    the result table is appended here (for example $GITHUB_STEP_SUMMARY)
  *   --results-dir DIR      results.json with every run (default target/perf-results)
  * </pre>
  *
- * <p>Exit codes: 0 pass, 1 regression, 2 error (no verdict). One verdict line per type (see {@link
- * Verdict}): {@code PASS}, {@code IMPROVED} and {@code PASS ... first run} give 0, {@code FAIL}
- * (slower than the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR
- * <type>} (the Fusion run failed, was skipped, timed out, committed nothing or more than once) or
- * {@code ERROR setup} (settings, stack, baseline file, or "integrity of setup failed" when the Sn
- * metadata file is missing, Sn is not its current snapshot, maintenance is not off, or a file Sn
- * references is missing) gives 2. On 1 or 2 no baseline is written. Runners are noisy and each type
- * runs once: re-run a {@code FAIL} once before looking for a cause.
+ * <p>The output is one table (see {@link ResultTable}): per type (Lite, Medium, Full), the
+ * baseline's medians above the current run, with the duration, the verdict and, with {@code
+ * k8s.kubectl} set, the resources: the executors that ran during the run, their core-seconds
+ * (requested cores times their running time inside the run), the OOM-killed ones, and the driver's
+ * CPU-seconds during the run and its memory working set just before and just after it (from the
+ * kubelet's cAdvisor metrics). Resources are for information; they never change the exit code, and
+ * a resource that cannot be read is "-". Errors follow the table as {@code ERROR} lines.
+ *
+ * <p>Exit codes: 0 pass, 1 regression, 2 error (no verdict). One verdict per type (see {@link
+ * Verdict}): {@code PASS}, {@code IMPROVED} and {@code FIRST RUN} give 0, {@code FAIL} (slower than
+ * the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR <type>} (the
+ * Fusion run failed, was skipped, timed out, committed nothing or more than once) or {@code ERROR
+ * setup} (settings, stack, baseline file, or "integrity of setup failed" when the Sn metadata file
+ * is missing, Sn is not its current snapshot, maintenance is not off, or a file Sn references is
+ * missing) gives 2. On 1 or 2 no baseline is written. Runners are noisy and each type runs once:
+ * re-run a {@code FAIL} once before looking for a cause.
  *
  * <p>CI is {@code .github/workflows/performance-regression.yml}; its header lists the repository
  * variables. Run it locally the same way, from the repository root, with Docker and JDK 17 (the
@@ -124,6 +132,7 @@ public final class Main {
 
     List<Verdict> verdicts = new ArrayList<>();
     List<CompactionResult> results = List.of();
+    Baseline baseline = Baseline.empty();
     try {
       PerfConfig config =
           PerfConfig.load(
@@ -135,7 +144,7 @@ public final class Main {
           Dataset dataset = settings.dataset();
           dataset.verify(env.io());
           Path baselineFile = path(options, "baseline-file", null);
-          Baseline baseline =
+          baseline =
               baselineFile == null
                   ? Baseline.empty()
                   : Baseline.read(baselineFile).orElse(Baseline.empty());
@@ -157,27 +166,35 @@ public final class Main {
       verdicts.add(Verdict.setupError(e.getClass().getSimpleName() + ": " + e.getMessage()));
     }
     int exitCode = Verdict.exitCode(verdicts);
-    report(verdicts, results, exitCode, summary, resultsDir);
+    report(verdicts, baseline, results, exitCode, summary, resultsDir);
     return exitCode;
   }
 
-  /** Prints the verdict lines, appends them to the summary file and writes results.json. */
+  /**
+   * Prints the verdict and resource lines, appends them to the summary file and writes
+   * results.json.
+   */
   private static void report(
       List<Verdict> verdicts,
+      Baseline baseline,
       List<CompactionResult> results,
       int exitCode,
       Path summary,
       Path resultsDir) {
-    StringBuilder text = new StringBuilder();
-    verdicts.forEach(verdict -> text.append(verdict.line()).append('\n'));
-    System.out.print(text);
+    String table = ResultTable.render(results, verdicts, baseline);
+    StringBuilder errors = new StringBuilder();
+    verdicts.stream()
+        .filter(verdict -> verdict.outcome() == Verdict.Outcome.ERROR)
+        .forEach(verdict -> errors.append(verdict.line()).append('\n'));
+    System.out.print(table + (table.isEmpty() ? "" : "\n") + errors);
     try {
       if (summary != null && !verdicts.isEmpty()) {
         Files.writeString(
             summary,
-            "## Compaction performance regression\n\n```\n"
-                + text
-                + "```\n\nExit code "
+            "## Compaction performance regression\n\n"
+                + (table.isEmpty() ? "" : table + "\n")
+                + (errors.length() == 0 ? "" : "```\n" + errors + "```\n\n")
+                + "Exit code "
                 + exitCode
                 + "\n",
             StandardOpenOption.CREATE,
@@ -186,11 +203,15 @@ public final class Main {
       ObjectNode root = MAPPER.createObjectNode().put("exitCode", exitCode);
       ArrayNode runs = root.putArray("runs");
       for (CompactionResult result : results) {
-        runs.addObject()
-            .put("type", result.type().name().toLowerCase(Locale.ROOT))
-            .put("processId", result.processId())
-            .put("durationMs", result.durationMs())
-            .put("error", result.error());
+        ObjectNode run =
+            runs.addObject()
+                .put("type", result.type().name().toLowerCase(Locale.ROOT))
+                .put("processId", result.processId())
+                .put("durationMs", result.durationMs())
+                .put("error", result.error());
+        if (result.resources() != null) {
+          Baseline.putResources(run.putObject("resources"), result.resources());
+        }
       }
       ArrayNode lines = root.putArray("verdicts");
       verdicts.forEach(verdict -> lines.add(verdict.line()));
