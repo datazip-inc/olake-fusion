@@ -95,3 +95,6 @@ CLAUDE.local.md
 
 # CocoIndex Code (ccc)
 /.cocoindex_code/
+
+# Generator pin of tools/fusion-perf/scripts/build_dataset.sh; the generator is not in this repository
+tools/fusion-perf/scripts/tpch-dbgen.pin

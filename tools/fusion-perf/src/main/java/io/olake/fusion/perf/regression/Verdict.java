@@ -1,0 +1,115 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * Modified by Datazip Inc. in 2026
+ */
+
+package io.olake.fusion.perf.regression;
+
+import io.olake.fusion.perf.core.CompactionResult;
+import io.olake.fusion.perf.core.CompactionType;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+
+/** The verdict of one type, or of the setup, as one line of the job summary. */
+public final class Verdict {
+  /** Outcomes; exit code 0 for the first three, 1 for a regression, 2 for an error. */
+  public enum Outcome {
+    PASS,
+    IMPROVED,
+    FIRST_RUN,
+    FAIL,
+    ERROR
+  }
+
+  private final Outcome outcome;
+  private final String line;
+
+  private Verdict(Outcome outcome, String line) {
+    this.outcome = outcome;
+    this.line = line;
+  }
+
+  /** Compares a measured run with the baseline median of its type (empty: first run). */
+  public static Verdict of(CompactionResult result, Optional<Double> baselineMs, double margin) {
+    String type = name(result.type());
+    Optional<String> error = result.errorReason();
+    if (error.isPresent()) {
+      return new Verdict(Outcome.ERROR, "ERROR  " + type + "  " + error.get());
+    }
+    double current = result.durationMs();
+    if (baselineMs.isEmpty()) {
+      return new Verdict(
+          Outcome.FIRST_RUN,
+          String.format(
+              Locale.ROOT,
+              "PASS  %s  first run: new baseline (current %.1f s)",
+              type,
+              current / 1000));
+    }
+    double baseline = baselineMs.get();
+    double change = (current - baseline) / baseline * 100;
+    Outcome outcome;
+    if (current > baseline * (1 + margin)) {
+      outcome = Outcome.FAIL;
+    } else if (current < baseline) {
+      outcome = Outcome.IMPROVED;
+    } else {
+      outcome = Outcome.PASS;
+    }
+    return new Verdict(
+        outcome,
+        String.format(
+            Locale.ROOT,
+            "%s  %s  baseline %.1f s  current %.1f s  %+.1f %%",
+            outcome,
+            type,
+            baseline / 1000,
+            current / 1000,
+            change));
+  }
+
+  /** A failed setup step: no verdict for any type. */
+  public static Verdict setupError(String message) {
+    return new Verdict(Outcome.ERROR, "ERROR  setup  " + message);
+  }
+
+  public Outcome outcome() {
+    return outcome;
+  }
+
+  public String line() {
+    return line;
+  }
+
+  /** 2 when any verdict is an error, 1 when any is a regression, else 0. */
+  public static int exitCode(List<Verdict> verdicts) {
+    if (verdicts.stream().anyMatch(v -> v.outcome == Outcome.ERROR)) {
+      return 2;
+    }
+    if (verdicts.stream().anyMatch(v -> v.outcome == Outcome.FAIL)) {
+      return 1;
+    }
+    return 0;
+  }
+
+  private static String name(CompactionType type) {
+    return type.name().toLowerCase(Locale.ROOT);
+  }
+}
