@@ -42,9 +42,9 @@ public final class RunTable {
     TableSetup.createNamespaceIfMissing(catalog, id);
     Table table = catalog.registerTable(id, dataset.snMetadataLocation());
     LOG.info(
-        "{}: registered from dataset {} at snapshot {}",
+        "{}: registered from {} at snapshot {}",
         table.name(),
-        dataset.id(),
+        dataset.snMetadataLocation(),
         dataset.snSnapshotId());
     return table;
   }

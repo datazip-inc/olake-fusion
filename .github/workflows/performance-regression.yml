@@ -34,7 +34,9 @@
 #   PERF_AWS_REGION    region of the bucket
 #   PERF_BUCKET        bucket holding datasets/<id>/ (runs commit into it) and warehouse/ (the
 #                      catalog's default location)
-#   PERF_DATASET       dataset id to run on (built by hand with --build-dataset)
+#   PERF_DATASET_METADATA     the dataset's metadata file at Sn, and
+#   PERF_DATASET_SNAPSHOT_ID  its Sn snapshot id: the two lines tools/fusion-perf/scripts/
+#                             build_dataset.sh prints when it builds a dataset by hand
 #   PERF_RUNNER        runner label (default ubuntu-latest); a self-hosted runner in the bucket's
 #                      region keeps S3 traffic out of the measured durations
 
@@ -70,14 +72,15 @@ jobs:
       BASELINE_BRANCH: ${{ github.event_name == 'push' && github.ref_name || 'master' }}
       OUT: ${{ github.workspace }}/perf-out
       PERF_BUCKET: ${{ vars.PERF_BUCKET }}
-      PERF_DATASET: ${{ vars.PERF_DATASET }}
+      PERF_DATASET_METADATA: ${{ vars.PERF_DATASET_METADATA }}
+      PERF_DATASET_SNAPSHOT_ID: ${{ vars.PERF_DATASET_SNAPSHOT_ID }}
       PERF_AWS_REGION: ${{ vars.PERF_AWS_REGION }}
       PERF_AWS_ROLE_ARN: ${{ vars.PERF_AWS_ROLE_ARN }}
     steps:
       - name: Check repository variables
         run: |
           missing=""
-          for name in PERF_AWS_ROLE_ARN PERF_AWS_REGION PERF_BUCKET PERF_DATASET; do
+          for name in PERF_AWS_ROLE_ARN PERF_AWS_REGION PERF_BUCKET PERF_DATASET_METADATA PERF_DATASET_SNAPSHOT_ID; do
             [[ -n "${!name}" ]] || missing="$missing $name"
           done
           if [[ -n "$missing" ]]; then
@@ -145,8 +148,8 @@ jobs:
           s3.access-key-id=
           s3.region=$PERF_AWS_REGION
           catalog.warehouse=s3://$PERF_BUCKET/warehouse/
-          regression.dataset=$PERF_DATASET
-          regression.dataset-root=s3://$PERF_BUCKET/datasets/
+          regression.dataset-metadata=$PERF_DATASET_METADATA
+          regression.dataset-snapshot-id=$PERF_DATASET_SNAPSHOT_ID
           EOF
 
       # bootstrap.sh registers olake_iceberg on S3 with these credentials (S3_WAREHOUSE set).

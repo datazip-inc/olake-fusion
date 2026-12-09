@@ -20,14 +20,8 @@
 
 package io.olake.fusion.perf.core;
 
-/** Snapshot summary keys the perf tools write. */
+/** Snapshot summary keys the perf tool reads. */
 public final class SnapshotKeys {
-  /** Set number of the CDC set an ingestion snapshot applied. */
-  public static final String SET_NUMBER = "perf.set-number";
-
-  /** Row count of S0, on the S0 snapshot only. */
-  public static final String S0_ROW_COUNT = "perf.s0.row-count";
-
   /** Summary key and value Fusion sets on its compaction commits (fusion-core SnapshotSummary). */
   public static final String PRODUCER = "snapshot.producer";
 

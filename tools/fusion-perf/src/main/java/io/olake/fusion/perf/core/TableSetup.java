@@ -20,22 +20,19 @@
 
 package io.olake.fusion.perf.core;
 
-import org.apache.iceberg.PartitionSpec;
-import org.apache.iceberg.Table;
-import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.SupportsNamespaces;
 import org.apache.iceberg.catalog.TableIdentifier;
 
-import java.util.HashMap;
 import java.util.Map;
 
-/** Creates the unpartitioned, format v2 TPC-H lineitem table. */
+/** Table properties and the namespace a run's table needs. */
 public final class TableSetup {
   /**
    * Fusion's maintenance off: snapshot expiry and orphan cleaning could delete files a dataset
    * needs, and dangling delete cleaning commits its own snapshots, so the only commits after Sn are
-   * the measured run's.
+   * the measured run's. {@code scripts/build_dataset.sh} sets them on the dataset (BuildDataset
+   * keeps its own copy); {@link Dataset#verify} refuses a dataset without them.
    */
   public static final Map<String, String> MAINTENANCE_OFF =
       Map.of(
@@ -46,36 +43,11 @@ public final class TableSetup {
 
   private TableSetup() {}
 
-  /**
-   * Returns the table at {@code location}, creating its namespace and the table when missing.
-   *
-   * @param properties extra table properties set at creation only
-   */
-  public static Table createIfMissing(
-      Catalog catalog, TableIdentifier id, Map<String, String> properties, String location) {
-    return createIfMissing(
-        catalog.buildTable(id, Lineitem.SCHEMA).withLocation(location), catalog, id, properties);
-  }
-
   /** Creates the table's namespace when the catalog has namespaces and it is missing. */
   public static void createNamespaceIfMissing(Catalog catalog, TableIdentifier id) {
     if (catalog instanceof SupportsNamespaces
         && !((SupportsNamespaces) catalog).namespaceExists(id.namespace())) {
       ((SupportsNamespaces) catalog).createNamespace(id.namespace());
     }
-  }
-
-  private static Table createIfMissing(
-      Catalog.TableBuilder builder,
-      Catalog catalog,
-      TableIdentifier id,
-      Map<String, String> properties) {
-    createNamespaceIfMissing(catalog, id);
-    if (!catalog.tableExists(id)) {
-      Map<String, String> all = new HashMap<>(properties);
-      all.put(TableProperties.FORMAT_VERSION, "2");
-      builder.withPartitionSpec(PartitionSpec.unpartitioned()).withProperties(all).create();
-    }
-    return catalog.loadTable(id);
   }
 }

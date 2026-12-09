@@ -103,3 +103,6 @@ CLAUDE.local.md
 # Design docs live on Confluence; only local working copies are kept here (see its README)
 /dev/design-docs/*
 !/dev/design-docs/README.md
+
+# Generator pin of tools/fusion-perf/scripts/build_dataset.sh; the generator is not in this repository
+tools/fusion-perf/scripts/tpch-dbgen.pin

@@ -18,7 +18,7 @@
 #
 # Modified by Datazip Inc. in 2026
 #
-"""Prepares the TPC-H inputs of a performance run under one directory.
+"""Prepares the TPC-H inputs of a perf dataset under one directory (called by build_dataset.sh).
 
   out/lineitem.tbl        S0
   out/rf1/set-<k>.tbl     set k inserts: rf1-share of SF x 3,750 lineitem rows

@@ -25,7 +25,6 @@ import io.olake.fusion.perf.core.Dataset;
 import io.olake.fusion.perf.core.PerfConfig;
 import io.olake.fusion.perf.core.PerfEnv;
 import io.olake.fusion.perf.core.PerfException;
-import io.olake.fusion.perf.core.Workload;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.node.ObjectNode;
@@ -47,13 +46,11 @@ import java.util.Map;
  * Entry point of the compaction performance regression test.
  *
  * <pre>
- *   --regression     check dataset regression.dataset (the integrity check), run each type once
- *                    from its Sn and give the verdict
- *   --build-dataset  manual, offline: write dataset regression.dataset from dataset.* (needs
- *                    --inputs)
+ *   --regression     check the dataset (regression.dataset-metadata and
+ *                    regression.dataset-snapshot-id; the integrity check), run each type once from
+ *                    its Sn and give the verdict
  * Options:
  *   --config FILE          settings (default tools/fusion-perf/config/regression.properties)
- *   --inputs DIR           output of scripts/prepare_inputs.py (--build-dataset)
  *   --baseline-file FILE   baseline to compare with; missing file: first run
  *   --baseline-out FILE    where the updated baseline is written, only on exit code 0
  *   --summary-file FILE    the verdict lines are appended here (for example $GITHUB_STEP_SUMMARY)
@@ -64,13 +61,15 @@ import java.util.Map;
  * Verdict}): {@code PASS}, {@code IMPROVED} and {@code PASS ... first run} give 0, {@code FAIL}
  * (slower than the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR
  * <type>} (the Fusion run failed, was skipped, timed out, committed nothing or more than once) or
- * {@code ERROR setup} (settings, stack, baseline file, or "integrity of setup failed" when the
- * dataset no longer matches its {@code dataset.json}) gives 2. On 1 or 2 no baseline is written.
- * Runners are noisy and each type runs once: re-run a {@code FAIL} once before looking for a cause.
+ * {@code ERROR setup} (settings, stack, baseline file, or "integrity of setup failed" when the Sn
+ * metadata file is missing, Sn is not its current snapshot, maintenance is not off, or a file Sn
+ * references is missing) gives 2. On 1 or 2 no baseline is written. Runners are noisy and each type
+ * runs once: re-run a {@code FAIL} once before looking for a cause.
  *
  * <p>CI is {@code .github/workflows/performance-regression.yml}; its header lists the repository
  * variables. Run it locally the same way, from the repository root, with Docker and JDK 17 (the
- * dataset built once as {@link DatasetBuild} describes, here into the stack's MinIO):
+ * dataset built once with {@code scripts/build_dataset.sh}, here into the stack's MinIO; the script
+ * needs the stack's MinIO up and the bucket {@code warehouse}):
  *
  * <pre>
  *   make integration-test-build integration-test-images
@@ -79,6 +78,8 @@ import java.util.Map;
  *   perf() { java -cp "tools/fusion-perf/target/classes:$(cat tools/fusion-perf/target/classpath.txt)" \
  *     io.olake.fusion.perf.regression.Main --config /tmp/perf.properties "$@"; }
  *   ./integration-tests/scripts/stack.sh up --core
+ *   AWS_ACCESS_KEY_ID=admin AWS_SECRET_ACCESS_KEY=password tools/fusion-perf/scripts/build_dataset.sh \
+ *     --location s3://warehouse/perf/datasets/local-1/ --s3-endpoint http://localhost:19000
  *   perf --regression --baseline-out /tmp/perf-baseline.json
  *   ./integration-tests/scripts/stack.sh down --keep-storage     # MinIO keeps the dataset
  *   ./integration-tests/scripts/stack.sh up --core
@@ -86,8 +87,9 @@ import java.util.Map;
  * </pre>
  *
  * <p>{@code /tmp/perf.properties} is {@code config/regression.properties} with {@code
- * regression.dataset} set. Each run registers its table under a new name, so one stack can run the
- * test several times; {@code scripts/try_cycles.sh} runs it on a fresh stack per cycle.
+ * regression.dataset-metadata} and {@code regression.dataset-snapshot-id} set to the two values the
+ * script prints. Each run registers its table under a new name, so one stack can run the test
+ * several times; {@code scripts/try_cycles.sh} runs it on a fresh stack per cycle.
  */
 public final class Main {
   private static final Logger LOG = LoggerFactory.getLogger(Main.class);
@@ -104,7 +106,7 @@ public final class Main {
     String mode = null;
     for (int i = 0; i < args.length; i++) {
       String arg = args[i];
-      if (arg.equals("--regression") || arg.equals("--build-dataset")) {
+      if (arg.equals("--regression")) {
         mode = arg.substring(2);
       } else if (arg.startsWith("--") && i + 1 < args.length) {
         options.put(arg.substring(2), args[++i]);
@@ -114,7 +116,7 @@ public final class Main {
       }
     }
     if (mode == null) {
-      System.err.println("Give --regression or --build-dataset");
+      System.err.println("Give --regression");
       return 2;
     }
     Path summary = path(options, "summary-file", null);
@@ -129,16 +131,9 @@ public final class Main {
       RegressionSettings settings = RegressionSettings.from(config);
       try (PerfEnv env = new PerfEnv(config)) {
         RegressionRun run = new RegressionRun(env, settings);
-        if (mode.equals("build-dataset")) {
-          DatasetBuild.build(
-              env,
-              settings,
-              Workload.from(config, "dataset"),
-              env("PERF_TOOL_COMMIT", "unknown"),
-              inputs(options));
-        }
         if (mode.equals("regression")) {
-          Dataset dataset = checkedDataset(env, settings);
+          Dataset dataset = settings.dataset();
+          dataset.verify(env.io());
           Path baselineFile = path(options, "baseline-file", null);
           Baseline baseline =
               baselineFile == null
@@ -206,31 +201,6 @@ public final class Main {
     } catch (IOException e) {
       LOG.error("Failed to write the summary or results: {}", e.getMessage());
     }
-  }
-
-  /** Reads the dataset's description and runs the integrity check; nothing is written. */
-  private static Dataset checkedDataset(PerfEnv env, RegressionSettings settings) {
-    String id = settings.dataset();
-    Dataset dataset = Dataset.read(env.io(), settings.datasetLocation() + Dataset.FILE_NAME);
-    if (!dataset.id().equals(id)) {
-      throw new PerfException(
-          "integrity of setup failed: "
-              + Dataset.FILE_NAME
-              + " under "
-              + settings.datasetLocation()
-              + " describes dataset "
-              + dataset.id());
-    }
-    dataset.verify(env.io());
-    return dataset;
-  }
-
-  private static Path inputs(Map<String, String> options) {
-    Path inputs = path(options, "inputs", null);
-    if (inputs == null) {
-      throw new PerfException("--build-dataset needs --inputs DIR");
-    }
-    return inputs;
   }
 
   /** The workflow run (and attempt), or a local timestamp; names the run's table. */

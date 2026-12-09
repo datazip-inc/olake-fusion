@@ -36,8 +36,7 @@ public final class RegressionSettings {
   private final Duration runTimeout;
   private final List<CompactionType> types;
   private final long targetSizeBytes;
-  private final String dataset;
-  private final String datasetRoot;
+  private final Dataset dataset;
 
   private RegressionSettings(PerfConfig config) {
     this.margin = config.requirePositiveDouble("regression.margin");
@@ -52,8 +51,10 @@ public final class RegressionSettings {
             .sorted()
             .collect(Collectors.toUnmodifiableList());
     this.targetSizeBytes = config.requireLong("fusion.target-size-bytes", 1);
-    this.dataset = config.require("regression.dataset");
-    this.datasetRoot = config.require("regression.dataset-root");
+    this.dataset =
+        new Dataset(
+            config.require("regression.dataset-metadata"),
+            config.requireLong("regression.dataset-snapshot-id", 0));
   }
 
   /** Fails naming the first missing or invalid key. */
@@ -81,13 +82,8 @@ public final class RegressionSettings {
     return targetSizeBytes;
   }
 
-  /** The id of the pre-built dataset to run on. */
-  public String dataset() {
+  /** The pre-built dataset to run on: its Sn metadata file and Sn snapshot id. */
+  public Dataset dataset() {
     return dataset;
-  }
-
-  /** The dataset's directory. */
-  public String datasetLocation() {
-    return Dataset.location(datasetRoot, dataset);
   }
 }

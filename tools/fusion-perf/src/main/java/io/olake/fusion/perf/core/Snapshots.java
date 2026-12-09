@@ -29,45 +29,12 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 
 /** Snapshot lookups and the rollback the perf tools need. */
 public final class Snapshots {
   private static final Logger LOG = LoggerFactory.getLogger(Snapshots.class);
 
   private Snapshots() {}
-
-  /** The newest applied CDC set number among the current ancestors; 0 when there is none. */
-  public static int lastAppliedSet(Table table) {
-    for (Snapshot snapshot : SnapshotUtil.currentAncestors(table)) {
-      String setNumber = snapshot.summary().get(SnapshotKeys.SET_NUMBER);
-      if (setNumber != null) {
-        return Integer.parseInt(setNumber);
-      }
-    }
-    return 0;
-  }
-
-  /** The current ancestor that applied CDC set {@code setNumber}, if any. */
-  public static Optional<Snapshot> ofSet(Table table, int setNumber) {
-    String wanted = String.valueOf(setNumber);
-    for (Snapshot snapshot : SnapshotUtil.currentAncestors(table)) {
-      if (wanted.equals(snapshot.summary().get(SnapshotKeys.SET_NUMBER))) {
-        return Optional.of(snapshot);
-      }
-    }
-    return Optional.empty();
-  }
-
-  /** The current ancestor that loaded S0 ({@link S0Loader}), if any. */
-  public static Optional<Snapshot> s0(Table table) {
-    for (Snapshot snapshot : SnapshotUtil.currentAncestors(table)) {
-      if (snapshot.summary().containsKey(SnapshotKeys.S0_ROW_COUNT)) {
-        return Optional.of(snapshot);
-      }
-    }
-    return Optional.empty();
-  }
 
   /** Makes {@code snapshotId} the current snapshot again; a no-op when it is current already. */
   public static void rollbackTo(Table table, long snapshotId) {
