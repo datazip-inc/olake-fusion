@@ -80,6 +80,8 @@ public final class FusionApi {
               item.path("optimizingType").asText(),
               item.path("status").asText(),
               item.path("duration").asLong(),
+              item.path("startTime").asLong(),
+              item.path("finishTime").asLong(),
               item.path("failReason").isNull() ? null : item.path("failReason").asText(null)));
     }
     return processes;

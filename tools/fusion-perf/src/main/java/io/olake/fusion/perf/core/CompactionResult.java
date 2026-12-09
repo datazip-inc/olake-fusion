@@ -31,20 +31,32 @@ public final class CompactionResult {
   private final String processId;
   private final Long durationMs;
   private final String error;
+  private final ResourceUsage resources;
 
-  private CompactionResult(CompactionType type, String processId, Long durationMs, String error) {
+  private CompactionResult(
+      CompactionType type,
+      String processId,
+      Long durationMs,
+      String error,
+      ResourceUsage resources) {
     this.type = type;
     this.processId = processId;
     this.durationMs = durationMs;
     this.error = error;
+    this.resources = resources;
   }
 
   public static CompactionResult measured(CompactionType type, String processId, long durationMs) {
-    return new CompactionResult(type, processId, durationMs, null);
+    return new CompactionResult(type, processId, durationMs, null, null);
   }
 
   public static CompactionResult failed(CompactionType type, String processId, String error) {
-    return new CompactionResult(type, processId, null, error);
+    return new CompactionResult(type, processId, null, error, null);
+  }
+
+  /** This result with the run's executor resources. */
+  public CompactionResult withResources(ResourceUsage usage) {
+    return new CompactionResult(type, processId, durationMs, error, usage);
   }
 
   /** The requested compaction type. */
@@ -65,6 +77,11 @@ public final class CompactionResult {
   /** Why the run cannot be measured, or null. */
   public String error() {
     return error;
+  }
+
+  /** The run's executor resources, or null when they were not measured. */
+  public ResourceUsage resources() {
+    return resources;
   }
 
   public Optional<String> errorReason() {

@@ -32,14 +32,24 @@ public final class FusionProcess {
   private final String type;
   private final String status;
   private final long durationMs;
+  private final long startTime;
+  private final long finishTime;
   private final String failReason;
 
   public FusionProcess(
-      String processId, String type, String status, long durationMs, String failReason) {
+      String processId,
+      String type,
+      String status,
+      long durationMs,
+      long startTime,
+      long finishTime,
+      String failReason) {
     this.processId = processId;
     this.type = type;
     this.status = status;
     this.durationMs = durationMs;
+    this.startTime = startTime;
+    this.finishTime = finishTime;
     this.failReason = failReason;
   }
 
@@ -61,6 +71,16 @@ public final class FusionProcess {
   /** Finish time minus create time (the cron tick), or up to now while running. */
   public long durationMs() {
     return durationMs;
+  }
+
+  /** When Fusion created the run (the cron tick), in epoch milliseconds. */
+  public long startTime() {
+    return startTime;
+  }
+
+  /** When the run reached its final status, in epoch milliseconds; 0 while it runs. */
+  public long finishTime() {
+    return finishTime;
   }
 
   /** Why the run failed, or null. */

@@ -38,10 +38,12 @@ public final class Verdict {
     ERROR
   }
 
+  private final CompactionType type;
   private final Outcome outcome;
   private final String line;
 
-  private Verdict(Outcome outcome, String line) {
+  private Verdict(CompactionType type, Outcome outcome, String line) {
+    this.type = type;
     this.outcome = outcome;
     this.line = line;
   }
@@ -51,11 +53,12 @@ public final class Verdict {
     String type = name(result.type());
     Optional<String> error = result.errorReason();
     if (error.isPresent()) {
-      return new Verdict(Outcome.ERROR, "ERROR  " + type + "  " + error.get());
+      return new Verdict(result.type(), Outcome.ERROR, "ERROR  " + type + "  " + error.get());
     }
     double current = result.durationMs();
     if (baselineMs.isEmpty()) {
       return new Verdict(
+          result.type(),
           Outcome.FIRST_RUN,
           String.format(
               Locale.ROOT,
@@ -74,6 +77,7 @@ public final class Verdict {
       outcome = Outcome.PASS;
     }
     return new Verdict(
+        result.type(),
         outcome,
         String.format(
             Locale.ROOT,
@@ -87,7 +91,12 @@ public final class Verdict {
 
   /** A failed setup step: no verdict for any type. */
   public static Verdict setupError(String message) {
-    return new Verdict(Outcome.ERROR, "ERROR  setup  " + message);
+    return new Verdict(null, Outcome.ERROR, "ERROR  setup  " + message);
+  }
+
+  /** The type the verdict is about, or null for the setup. */
+  public CompactionType type() {
+    return type;
   }
 
   public Outcome outcome() {

@@ -29,6 +29,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -52,18 +53,31 @@ public final class FusionCompaction {
   private final String catalog;
   private final long targetSizeBytes;
   private final Duration runTimeout;
+  private final ExecutorPods executorPods;
+  private final DriverPod driverPod;
 
   /**
    * @param catalog the table's catalog name in Fusion
    * @param targetSizeBytes {@code self-optimizing.target-size} for the run
    * @param runTimeout how long to wait for Fusion to start and finish the run
+   * @param executorPods reads the optimizer's executor pods after a measured run, or null to not
+   *     measure resources
+   * @param driverPod reads the optimizer's driver before and after the run, or null to not measure
+   *     it; used only with {@code executorPods}
    */
   public FusionCompaction(
-      FusionApi fusion, String catalog, long targetSizeBytes, Duration runTimeout) {
+      FusionApi fusion,
+      String catalog,
+      long targetSizeBytes,
+      Duration runTimeout,
+      ExecutorPods executorPods,
+      DriverPod driverPod) {
     this.fusion = fusion;
     this.catalog = catalog;
     this.targetSizeBytes = targetSizeBytes;
     this.runTimeout = runTimeout;
+    this.executorPods = executorPods;
+    this.driverPod = executorPods == null ? null : driverPod;
   }
 
   /**
@@ -86,6 +100,20 @@ public final class FusionCompaction {
         before.get().stream().map(FusionProcess::processId).collect(Collectors.toSet());
     Predicate<FusionProcess> isNew = process -> !seen.contains(process.processId());
 
+    // The driver is read before each poll until the run shows up; the last reading before the
+    // run's start time is the run's starting point. The run's start is known only afterwards.
+    List<DriverPod.Reading> driverBefore = new ArrayList<>();
+    boolean[] runSeen = {false};
+    Runnable readDriver =
+        () -> {
+          if (driverPod != null && !runSeen[0]) {
+            DriverPod.Reading reading = readDriver(table);
+            if (reading != null) {
+              driverBefore.add(reading);
+            }
+          }
+        };
+    readDriver.run();
     FusionTableConfig.scheduleOnly(table, type, EVERY_MINUTE, targetSizeBytes);
     LOG.info("{}: {} cron set; waiting for Fusion to run it", table.name(), type);
     List<FusionProcess> started;
@@ -95,25 +123,35 @@ public final class FusionCompaction {
               id,
               deadline,
               isNew,
-              processes -> processes.stream().anyMatch(FusionProcess::isFinal));
+              processes -> {
+                runSeen[0] = true;
+                return processes.stream().anyMatch(FusionProcess::isFinal);
+              },
+              readDriver);
     } finally {
       FusionTableConfig.clearCrons(table);
     }
     if (started == null) {
       return CompactionResult.failed(type, null, "no run finished within " + describe(runTimeout));
     }
+    DriverPod.Reading driverAfter = driverPod == null ? null : readDriver(table);
     // A tick between the run's end and the cleared cron may have started another run; wait for it.
     List<FusionProcess> all =
         waitFor(
             id,
             Instant.now().plus(runTimeout),
             isNew,
-            processes -> processes.stream().allMatch(FusionProcess::isFinal));
+            processes -> processes.stream().allMatch(FusionProcess::isFinal),
+            () -> {});
     if (all == null) {
       return CompactionResult.failed(
           type, null, "a second run did not finish within " + describe(runTimeout));
     }
-    return check(table, type, baseId, all);
+    CompactionResult result = check(table, type, baseId, all);
+    if (executorPods == null || result.errorReason().isPresent()) {
+      return result;
+    }
+    return result.withResources(resources(table, type, all.get(0), driverBefore, driverAfter));
   }
 
   /** Checks the run against what one Fusion compaction of {@code type} commits. */
@@ -143,6 +181,71 @@ public final class FusionCompaction {
     }
     LOG.info("{}: {} run {} took {} ms", table.name(), type, first.processId(), first.durationMs());
     return CompactionResult.measured(type, first.processId(), first.durationMs());
+  }
+
+  /**
+   * The resources of the run, or null when the executor pods cannot be read; without a driver
+   * reading before the run's start and one after it, the driver's part is left out. A run is never
+   * failed for its resources.
+   */
+  private ResourceUsage resources(
+      Table table,
+      CompactionType type,
+      FusionProcess run,
+      List<DriverPod.Reading> driverBefore,
+      DriverPod.Reading driverAfter) {
+    Instant start = Instant.ofEpochMilli(run.startTime());
+    try {
+      ResourceUsage usage =
+          ResourceUsage.of(executorPods.list(), start, Instant.ofEpochMilli(run.finishTime()));
+      DriverPod.Reading before = null;
+      for (DriverPod.Reading reading : driverBefore) {
+        if (!reading.at().isAfter(start)) {
+          before = reading;
+        }
+      }
+      if (driverPod != null) {
+        if (before == null || driverAfter == null) {
+          LOG.warn(
+              "{}: {} run {}: driver not measured: no reading {}",
+              table.name(),
+              type,
+              run.processId(),
+              before == null ? "before the run's start" : "after the run");
+        } else {
+          try {
+            usage = usage.withDriver(before, driverAfter);
+          } catch (PerfException e) {
+            LOG.warn(
+                "{}: {} run {}: driver not measured: {}",
+                table.name(),
+                type,
+                run.processId(),
+                e.getMessage());
+          }
+        }
+      }
+      LOG.info("{}: {} run {}: {}", table.name(), type, run.processId(), usage.describe());
+      return usage;
+    } catch (PerfException e) {
+      LOG.warn(
+          "{}: {} run {}: resources not measured: {}",
+          table.name(),
+          type,
+          run.processId(),
+          e.getMessage());
+      return null;
+    }
+  }
+
+  /** The driver's counters now, or null (logged) when they cannot be read. */
+  private DriverPod.Reading readDriver(Table table) {
+    try {
+      return driverPod.read();
+    } catch (PerfException e) {
+      LOG.warn("{}: driver not read: {}", table.name(), e.getMessage());
+      return null;
+    }
   }
 
   /**
@@ -191,14 +294,17 @@ public final class FusionCompaction {
    * Polls the table's new processes, oldest first, until {@code done} holds for them. A failed call
    * (Fusion restarting, for example) is retried until the deadline.
    *
+   * @param beforePoll runs before each poll
    * @return the new processes, or null at the deadline
    */
   private List<FusionProcess> waitFor(
       TableIdentifier id,
       Instant deadline,
       Predicate<FusionProcess> isNew,
-      Predicate<List<FusionProcess>> done) {
+      Predicate<List<FusionProcess>> done,
+      Runnable beforePoll) {
     while (Instant.now().isBefore(deadline)) {
+      beforePoll.run();
       List<FusionProcess> processes;
       try {
         processes = fusion.optimizingProcesses(catalog, id);

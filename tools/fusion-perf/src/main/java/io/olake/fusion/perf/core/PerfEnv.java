@@ -45,6 +45,8 @@ public final class PerfEnv implements AutoCloseable {
   private final FileIO io;
   private final TableIdentifier tableId;
   private final FusionApi fusion;
+  private final ExecutorPods executorPods;
+  private final DriverPod driverPod;
 
   public PerfEnv(PerfConfig config) {
     this.config = config;
@@ -58,6 +60,9 @@ public final class PerfEnv implements AutoCloseable {
             config.require("fusion.url"),
             config.require("fusion.user"),
             config.require("fusion.password"));
+    String kubectl = config.get("k8s.kubectl", null);
+    this.executorPods = kubectl == null ? null : new ExecutorPods(new Kubectl(kubectl));
+    this.driverPod = kubectl == null ? null : new DriverPod(new Kubectl(kubectl));
   }
 
   /** The catalog name in Fusion; the local Iceberg catalog uses the same name. */
@@ -80,6 +85,18 @@ public final class PerfEnv implements AutoCloseable {
 
   public FusionApi fusion() {
     return fusion;
+  }
+
+  /**
+   * The optimizer's executor pods ({@code k8s.kubectl}), or null when resources are not measured.
+   */
+  public ExecutorPods executorPods() {
+    return executorPods;
+  }
+
+  /** The optimizer's driver ({@code k8s.kubectl}), or null when resources are not measured. */
+  public DriverPod driverPod() {
+    return driverPod;
   }
 
   /** A JDBC catalog with S3FileIO, matching the catalog registered in Fusion. */

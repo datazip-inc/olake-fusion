@@ -34,9 +34,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * The regression flow: register a table on the pre-built dataset's Sn, run each compaction type
@@ -75,7 +73,12 @@ public final class RegressionRun {
   private List<CompactionResult> compactFrom(Table table, long sn) {
     FusionCompaction fusion =
         new FusionCompaction(
-            env.fusion(), env.fusionCatalog(), settings.targetSizeBytes(), settings.runTimeout());
+            env.fusion(),
+            env.fusionCatalog(),
+            settings.targetSizeBytes(),
+            settings.runTimeout(),
+            env.executorPods(),
+            env.driverPod());
     List<CompactionResult> results = new ArrayList<>();
     for (CompactionType type : settings.types()) {
       try {
@@ -100,11 +103,9 @@ public final class RegressionRun {
     return verdicts;
   }
 
-  /** The baseline with this run's durations added; only for a run whose exit code is 0. */
+  /** The baseline with this run's results added; only for a run whose exit code is 0. */
   public Baseline updatedBaseline(
       Baseline baseline, List<CompactionResult> results, String commit, String date) {
-    Map<CompactionType, Long> durations = new EnumMap<>(CompactionType.class);
-    results.forEach(result -> durations.put(result.type(), result.durationMs()));
-    return baseline.withRun(durations, commit, date, settings.historySize());
+    return baseline.withRun(results, commit, date, settings.historySize());
   }
 }
