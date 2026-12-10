@@ -40,6 +40,11 @@ import java.util.List;
 import java.util.Map;
 
 public interface TableProcessMapper {
+  /** Compaction runs of one table in one status, with the columns of {@code tableProcessMap}. */
+  String TABLE_RUNS =
+      "SELECT process_id, table_id, external_process_identifier, status, process_type, process_stage, execution_engine, retry_number, "
+          + "create_time, finish_time, fail_message, process_parameters, summary "
+          + "FROM table_process WHERE table_id = #{tableId} AND status = #{status} ";
 
   @Delete("DELETE FROM table_process WHERE process_id <= #{processId} AND table_id = #{tableId}")
   void deleteBefore(@Param("tableId") long tableId, @Param("processId") long processId);
@@ -148,13 +153,18 @@ public interface TableProcessMapper {
           + "<foreach collection='processTypes' item='type' open='(' separator=',' close=')'>"
           + "#{type}</foreach></if>"
           + "<if test='status != null'> AND status = #{status}</if>"
+          + "<if test='startedAfter != null'> AND create_time &gt;= "
+          + "#{startedAfter, typeHandler=io.olake.fusion.server.persistence.converter.Long2TsConverter}</if>"
+          + "<if test='processId != null'> AND process_id = #{processId}</if>"
           + " ORDER BY process_id DESC"
           + "</script>")
   @ResultMap("tableProcessMap")
   List<TableProcessMeta> listProcessMetaWithSnapshotExpiry(
       @Param("tableId") long tableId,
       @Param("processTypes") Collection<String> processTypes,
-      @Param("status") ProcessStatus status);
+      @Param("status") ProcessStatus status,
+      @Param("startedAfter") Long startedAfter,
+      @Param("processId") Long processId);
 
   @Select(
       "SELECT max(process_id) FROM table_process "
@@ -162,4 +172,64 @@ public interface TableProcessMapper {
           + "GROUP BY table_id ")
   @Lang(InListExtendedLanguageDriver.class)
   List<Long> selectTableMaxProcessIds(@Param("tables") Collection<Long> tables);
+
+  /**
+   * The latest run per table and process type, whatever its status, compaction and snapshot expiry
+   * runs together (expiry runs have process type {@value
+   * SnapshotExpiryProcessMapper#PROCESS_TYPE}).
+   */
+  @Select(
+      "<script>"
+          + "SELECT DISTINCT ON (table_id, process_type) process_id, table_id, status, process_type,"
+          + " finish_time FROM ("
+          + "SELECT process_id, table_id, status, process_type, finish_time FROM table_process"
+          + " UNION ALL "
+          + "SELECT process_id, table_id, status, '"
+          + SnapshotExpiryProcessMapper.PROCESS_TYPE
+          + "' AS process_type, finish_time FROM snapshot_expiry_process"
+          + ") processes WHERE table_id IN"
+          + "<foreach collection='tableIds' item='id' open='(' separator=',' close=')'>"
+          + "#{id}</foreach>"
+          + " ORDER BY table_id, process_type, process_id DESC"
+          + "</script>")
+  @ResultMap("tableProcessMap")
+  List<TableProcessMeta> selectLastProcesses(@Param("tableIds") Collection<Long> tableIds);
+
+  /** The table's latest compaction runs in {@code status}, newest first. */
+  @Select(TABLE_RUNS + "ORDER BY process_id DESC LIMIT #{limit}")
+  @ResultMap("tableProcessMap")
+  List<TableProcessMeta> selectLatestProcesses(
+      @Param("tableId") long tableId,
+      @Param("status") ProcessStatus status,
+      @Param("limit") int limit);
+
+  @Update(
+      "UPDATE table_process SET summary = #{summary, typeHandler=io.olake.fusion.server.persistence.converter.Map2StringConverter} "
+          + "WHERE process_id = #{processId}")
+  void updateProcessSummary(
+      @Param("processId") long processId, @Param("summary") Map<String, String> summary);
+
+  /**
+   * The table's compaction runs in {@code status} started at or after {@code from}, oldest first.
+   */
+  @Select(
+      TABLE_RUNS
+          + "AND create_time >= #{from, typeHandler=io.olake.fusion.server.persistence.converter.Long2TsConverter} "
+          + "ORDER BY process_id")
+  @ResultMap("tableProcessMap")
+  List<TableProcessMeta> selectProcessesSince(
+      @Param("tableId") long tableId,
+      @Param("status") ProcessStatus status,
+      @Param("from") long from);
+
+  /**
+   * The number of the table's compaction runs in {@code status} started at or after {@code from}.
+   */
+  @Select(
+      "SELECT COUNT(*) FROM table_process WHERE table_id = #{tableId} AND status = #{status} "
+          + "AND create_time >= #{from, typeHandler=io.olake.fusion.server.persistence.converter.Long2TsConverter}")
+  int countProcessesSince(
+      @Param("tableId") long tableId,
+      @Param("status") ProcessStatus status,
+      @Param("from") long from);
 }

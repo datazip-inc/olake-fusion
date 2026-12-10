@@ -18,28 +18,15 @@
  * Modified by Datazip Inc. in 2026
  */
 
-package io.olake.fusion.optimizing;
+package io.olake.fusion.server.table;
 
-public class HealthScoreInfo {
-  private final int smallFileScore;
-  private final int equalityDeleteScore;
-  private final int positionalDeleteScore;
-
-  public HealthScoreInfo(int smallFileScore, int equalityDeleteScore, int positionalDeleteScore) {
-    this.smallFileScore = smallFileScore;
-    this.equalityDeleteScore = equalityDeleteScore;
-    this.positionalDeleteScore = positionalDeleteScore;
-  }
-
-  public int getSmallFileScore() {
-    return smallFileScore;
-  }
-
-  public int getEqualityDeleteScore() {
-    return equalityDeleteScore;
-  }
-
-  public int getPositionalDeleteScore() {
-    return positionalDeleteScore;
+/**
+ * Fusion cannot list its tables right now: the table service is not running (the server is still
+ * starting, is not the leader, or is stopping). The dashboard answers HTTP 503, so the UI shows an
+ * error with Retry instead of an empty list.
+ */
+public class TableServiceUnavailableException extends RuntimeException {
+  public TableServiceUnavailableException() {
+    super("Fusion's tables are not available right now; try again shortly");
   }
 }

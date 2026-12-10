@@ -21,29 +21,46 @@
 package io.olake.fusion.server.dashboard.controller;
 
 import io.javalin.http.Context;
+import io.olake.fusion.server.catalog.CatalogManager;
 import io.olake.fusion.server.dashboard.OverviewManager;
 import io.olake.fusion.server.dashboard.model.OverviewDataSizeItem;
 import io.olake.fusion.server.dashboard.model.OverviewResourceUsageItem;
 import io.olake.fusion.server.dashboard.model.OverviewSummary;
 import io.olake.fusion.server.dashboard.model.OverviewTopTableItem;
 import io.olake.fusion.server.dashboard.response.OkResponse;
+import io.olake.fusion.server.health.HealthStatus;
+import io.olake.fusion.server.table.DefaultTableRuntime;
+import io.olake.fusion.server.table.TableRuntimeProvider;
+import io.olake.fusion.table.TableHealth;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
 import org.apache.amoro.shade.guava32.com.google.common.collect.ImmutableMap;
 import org.apache.commons.lang3.StringUtils;
 
 import java.io.Serializable;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.OptionalLong;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /** The controller that handles overview page requests. */
 public class OverviewController {
 
   private final OverviewManager manager;
+  private final TableRuntimeProvider tableRuntimeProvider;
+  private final CatalogManager catalogManager;
 
-  public OverviewController(OverviewManager manager) {
+  public OverviewController(
+      OverviewManager manager,
+      TableRuntimeProvider tableRuntimeProvider,
+      CatalogManager catalogManager) {
     this.manager = manager;
+    this.tableRuntimeProvider = tableRuntimeProvider;
+    this.catalogManager = catalogManager;
   }
 
   public void getResourceUsageHistory(Context ctx) {
@@ -109,15 +126,50 @@ public class OverviewController {
         .collect(Collectors.toList());
   }
 
+  /**
+   * Lake summary: catalog, table and size counts, optimizer resources, and tables per health tier.
+   * With {@code catalog} (a comma list), every count covers only those catalogs.
+   */
   public void getSummary(Context ctx) {
-    int totalCatalog = manager.getTotalCatalog();
-    int totalTableCount = manager.getTotalTableCount();
-    long totalDataSize = manager.getTotalDataSize();
-    int totalCpu = manager.getTotalCpu();
-    long totalMemory = manager.getTotalMemory();
+    Set<String> catalogs =
+        Arrays.stream(StringUtils.defaultString(ctx.queryParam("catalog")).split(","))
+            .map(String::trim)
+            .filter(StringUtils::isNotEmpty)
+            .collect(Collectors.toCollection(LinkedHashSet::new));
+    List<DefaultTableRuntime> tables = tableRuntimeProvider.listIcebergRuntimes(catalogs);
+    int catalogCount =
+        catalogs.isEmpty()
+            ? catalogManager.listCatalogMetas().size()
+            : (int) catalogs.stream().filter(catalogManager::catalogExist).count();
+    long totalDataSize = tables.stream().mapToLong(DefaultTableRuntime::getDataSize).sum();
+
+    Map<String, Long> byStatus =
+        tables.stream()
+            .collect(
+                Collectors.groupingBy(
+                    t -> HealthStatus.of(t.getTableHealth()), Collectors.counting()));
+    OptionalLong oldestCheck =
+        tables.stream()
+            .map(DefaultTableRuntime::getTableHealth)
+            .filter(Objects::nonNull)
+            .mapToLong(TableHealth::getCheckedAt)
+            .min();
+    OverviewSummary.Health health =
+        new OverviewSummary.Health(
+            byStatus.getOrDefault(HealthStatus.HEALTHY, 0L),
+            byStatus.getOrDefault(HealthStatus.WARNING, 0L),
+            byStatus.getOrDefault(HealthStatus.CRITICAL, 0L),
+            tables.stream().filter(t -> !t.getOptimizingConfig().isEnabled()).count(),
+            oldestCheck.isPresent() ? oldestCheck.getAsLong() : null);
 
     OverviewSummary overviewSummary =
-        new OverviewSummary(totalCatalog, totalTableCount, totalDataSize, totalCpu, totalMemory);
+        new OverviewSummary(
+            catalogCount,
+            tables.size(),
+            totalDataSize,
+            manager.getTotalCpu(),
+            manager.getTotalMemory());
+    overviewSummary.setHealth(health);
     ctx.json(OkResponse.of(overviewSummary));
   }
 

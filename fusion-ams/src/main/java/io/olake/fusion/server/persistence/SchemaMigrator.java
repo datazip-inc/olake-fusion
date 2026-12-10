@@ -89,7 +89,8 @@ public class SchemaMigrator {
     "V1__platform_property.sql",
     "V2__snapshot_expiry_process.sql",
     "V3__drop_unused_tables.sql",
-    "V4__default_target_change_snapshot_id.sql"
+    "V4__default_target_change_snapshot_id.sql",
+    "V5__table_health_history.sql"
   };
 
   private SchemaMigrator() {}

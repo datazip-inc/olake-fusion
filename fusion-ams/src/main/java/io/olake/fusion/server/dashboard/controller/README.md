@@ -79,15 +79,16 @@ All paths are under `/api/ams/v1`. "OLake-UI" marks routes OLake-UI's backend ca
 | `GET /catalogs/metastore/{type}/table-formats` | `getMetastoreTableFormats` | format names allowed for this type (always `["ICEBERG"]` for a listed type) | |
 | `GET /catalogs/metastore/{type}/storage-types` | `getMetastoreStorageTypes` | storage types allowed for this type | |
 | `GET /catalogs/{catalog}/databases?keywords=` | `TableController.getDatabaseList` | list of names | yes (forwarded) |
-| `GET /catalogs/{catalog}/databases/{db}/tables?keywords=` | `TableController.getTableList` | list of `TableMeta {name, type}` | yes |
+| `GET /tables?catalog=&db=&search=&status=&optimizing=&source=&sort=&order=&include=&page=&pageSize=` | `TableController.getTableList` | API 2: `PageResult<TableListItem>` of every Iceberg table across catalogs, from the in-memory table runtimes. `catalog` and `db` are exact-match comma lists (`db` is the database name); `search` matches `db.table`, any case; `status` is a comma list of `HEALTHY`, `WARNING`, `CRITICAL`; `optimizing` `true` or `false`; `source` `olake` or `external`; `sort` `healthScore` (default) or `dataSize`, tables not checked yet last; `order` `asc` (default) or `desc`; `include=problems` adds each row's Warning and Critical checks; `pageSize` default 50. Invalid values return 400. Replaces `GET /catalogs/{catalog}/databases/{db}/tables`, which is removed | yes |
 
 **Tables** (`TableController`, prefix `/tables/catalogs/{catalog}/dbs/{db}/tables/{table}`).
 List endpoints take `page` (default 1) and `pageSize` (default 20) and return `PageResult`.
 
 | Method + suffix | Handler | Returns | OLake-UI |
 | --- | --- | --- | --- |
-| `GET /details` | `getTableDetail` | `ServerTableMeta`; its `tableSummary` gets `optimizingStatus`, `healthScore`, `smallFileScore`, `equalityDeleteScore`, `positionalDeleteScore` from the table runtime | yes |
+| `GET /details` | `getTableDetail` | `ServerTableMeta`; its `tableSummary` gets `optimizingStatus` from the table runtime; `health` is API 3 | yes |
 | `GET /optimizing-processes?type=&status=` | `getOptimizingProcesses` | `PageResult<OptimizingProcessInfo>` (Runs). `type` is `MINOR`/`MAJOR`/`FULL` (Lite/Medium/Full), `status` a `ProcessStatus` name | yes |
+| `POST /refresh` | `refreshTable` | API 6: refreshes the table's settings from its properties (`TableHealthScoreExecutor.refreshSettings`), checks its health (`checkAsync`, waits up to 10 s), then returns the same `ServerTableMeta` as `GET /details`. A check over 10 s keeps running; the response then has the previously stored `health` (older `checkedAt`) | call after saving settings, and for the refresh buttons |
 | `GET /optimizing-types` | `getOptimizingTypes` | map `OptimizingType` name to display value | |
 | `GET /optimizing-processes/{processId}/tasks` | `getOptimizingProcessTasks` | `PageResult<OptimizingTaskInfo>` | |
 | `POST /optimizing-processes/{processId}/cancel` | `cancelOptimizingProcess` | `ok()`; calls Thrift `OptimizingService.cancelProcess` | yes (forwarded) |

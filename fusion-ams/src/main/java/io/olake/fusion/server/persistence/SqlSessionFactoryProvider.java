@@ -31,6 +31,7 @@ import io.olake.fusion.server.persistence.mapper.OptimizingProcessMapper;
 import io.olake.fusion.server.persistence.mapper.PlatformPropertyMapper;
 import io.olake.fusion.server.persistence.mapper.ResourceMapper;
 import io.olake.fusion.server.persistence.mapper.SnapshotExpiryProcessMapper;
+import io.olake.fusion.server.persistence.mapper.TableHealthHistoryMapper;
 import io.olake.fusion.server.persistence.mapper.TableMetaMapper;
 import io.olake.fusion.server.persistence.mapper.TableProcessMapper;
 import io.olake.fusion.server.persistence.mapper.TableRuntimeMapper;
@@ -74,6 +75,7 @@ public class SqlSessionFactoryProvider {
     configuration.addMapper(TableProcessMapper.class);
     configuration.addMapper(SnapshotExpiryProcessMapper.class);
     configuration.addMapper(TableRuntimeMapper.class);
+    configuration.addMapper(TableHealthHistoryMapper.class);
 
     PageInterceptor interceptor = new PageInterceptor();
     Properties interceptorProperties = new Properties();

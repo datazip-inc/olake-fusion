@@ -24,7 +24,6 @@ import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -86,13 +85,9 @@ public class ParamSignatureCalculator {
                       .sorted()
                       .collect(Collectors.toList());
 
-              try {
-                return sortedValues.isEmpty()
-                    ? ""
-                    : entry.getKey() + URLDecoder.decode(sortedValues.get(0), "utf-8");
-              } catch (UnsupportedEncodingException e) {
-                throw new RuntimeException("Calculate signature failed", e);
-              }
+              return sortedValues.isEmpty()
+                  ? ""
+                  : entry.getKey() + decodeOrKeep(sortedValues.get(0));
             })
         .collect(Collectors.joining());
   }
@@ -112,15 +107,25 @@ public class ParamSignatureCalculator {
         .map(
             key -> {
               if (StringUtils.isNotBlank(map.get(key))) {
-                try {
-                  return key + URLDecoder.decode(map.get(key), "UTF-8");
-                } catch (UnsupportedEncodingException e) {
-                  throw new RuntimeException("Calculate signature failed", e);
-                }
+                return key + decodeOrKeep(map.get(key));
               }
               return null;
             })
         .filter(StringUtils::isNotBlank)
         .collect(Collectors.joining());
+  }
+
+  /**
+   * The value URL-decoded once more, or as it is when it is not valid URL encoding (a lone or
+   * trailing {@code %}, as in a search for "50%"). Query parameters arrive decoded already, so a
+   * {@code %} the user typed is plain text here; OLake-UI's signer (Go's {@code url.QueryUnescape})
+   * keeps such a value as it is, and so must this side, or the signatures differ.
+   */
+  private static String decodeOrKeep(String value) {
+    try {
+      return URLDecoder.decode(value, StandardCharsets.UTF_8);
+    } catch (IllegalArgumentException e) {
+      return value;
+    }
   }
 }

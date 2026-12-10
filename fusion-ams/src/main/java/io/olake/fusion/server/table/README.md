@@ -27,6 +27,7 @@ The interfaces it implements live in `fusion-core`: `io.olake.fusion.TableRuntim
 | `AbstractTableRuntime` | Base runtime; reads identifier, group, status code and parsed `TableConfiguration` from its store. | `TableRuntimeStore`, `TableConfigurations` |
 | `DefaultTableRuntime` | The runtime used for every table: optimizing status transitions, cron bookkeeping (`markAsPending`, `recordSkippedOptimization`), process rows in `table_process`, quota accounting, snapshot refresh, cleanup timestamps, blocker check, process plugins (`install`, `trigger`). | `DefaultTableRuntimeStore`, `TableProcessMapper`, `OptimizingProcessMapper`, `TableBlockerMapper`, metrics classes |
 | `DefaultTableRuntimeStore` | Persistent store behind one runtime: `table_runtime` row (`TableRuntimeMeta`) plus `table_runtime_state` rows; transactional `begin()...commit()` operations. | `TableRuntimeMapper`, `TableMetaMapper`, `NestedSqlSession` |
+| `TableRuntimeProvider` | The dashboard's view of the table runtimes, read from memory (`getRuntime`, `listIcebergRuntimes`); the table service is looked up on every call because it is created after the REST server and replaced when leadership changes. With no running table service it throws `TableServiceUnavailableException` (HTTP 503) instead of returning no tables. | `TableService` |
 | `TableConfigurations` | Parses table properties into `TableConfiguration`, `OptimizingConfig`, `DataExpirationConfig`, `TagConfiguration`. | `TableProperties`, `CompatiblePropertyUtil` (fusion-core) |
 | `TableMetadata` | Row of `table_metadata` for internal (`ams`) catalog tables. | `table.internal`, `TableMetaMapper` |
 | `AbstractTableMetrics`, `TableOptimizingMetrics`, `TableOrphanFilesCleaningMetrics`, `TableSummaryMetrics` | Per-table gauges and counters tagged `catalog`, `database`, `table` (and `group` for optimizing metrics). | `MetricRegistry` |
@@ -103,7 +104,8 @@ Statuses are `OptimizingStatus` codes (`IDLE` 700, `PENDING` 600, `PLANNING` 500
 | `completeProcess(success)` | `OptimizingQueue` and `recover` | On success only, advances `lastOptimizedSnapshotId`, `lastOptimizingType`; always sets the per-type last time to the plan time; status → IDLE. |
 | `recover(process)` | `OptimizingQueue` at startup | Re-attaches a running process; requires a processing status and the same `process_id`. |
 | `refresh(table)` | `TableRuntimeRefreshExecutor`, `OptimizingQueue` | Replaces `table_config` with current table properties, updates the group (closing the running process if the group changed), and refreshes current snapshot ids when `self-optimizing.enabled` is true. |
-| `setTableSummary(summary, snapshotId)` | `TableHealthScoreExecutor` | Writes health scores and file counts to `table_summary` only, and refreshes `TableSummaryMetrics`. |
+| `setTableSummary(pendingInput)` | `TableHealthScoreExecutor` | Writes the file totals to `table_summary` only, and refreshes `TableSummaryMetrics`. |
+| `setTableHealth(health)` | `TableHealthScoreExecutor` | Stores the health result in `table_summary.health`, and moves the `table_summary_health_score` metric. |
 | `setPendingInput`, `optimizingNotNecessary` | no caller in `fusion-ams/src/main` | Update `pending_input` (and IDLE → PENDING), or mark the current snapshot as optimized while IDLE. |
 
 `appendDriverLogEntry` hands the entry to `optimizing.LogWriter`, which appends it to `$LOG_DIR/<processId>/driver.log` (default `/mnt/amoro-logs/compaction`); it never throws.

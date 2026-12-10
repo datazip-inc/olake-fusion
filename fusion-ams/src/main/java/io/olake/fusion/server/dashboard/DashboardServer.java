@@ -27,6 +27,7 @@ import static io.javalin.apibuilder.ApiBuilder.post;
 import static io.javalin.apibuilder.ApiBuilder.put;
 
 import io.javalin.apibuilder.EndpointGroup;
+import io.javalin.core.validation.ValidationException;
 import io.javalin.http.ContentType;
 import io.javalin.http.Context;
 import io.javalin.http.HttpCode;
@@ -34,6 +35,7 @@ import io.javalin.http.staticfiles.Location;
 import io.javalin.http.staticfiles.StaticFileConfig;
 import io.olake.fusion.config.Configurations;
 import io.olake.fusion.exception.ForbiddenException;
+import io.olake.fusion.exception.ObjectNotExistsException;
 import io.olake.fusion.exception.SignatureCheckException;
 import io.olake.fusion.server.FusionServiceContainer;
 import io.olake.fusion.server.catalog.CatalogManager;
@@ -53,6 +55,8 @@ import io.olake.fusion.server.dashboard.controller.VersionController;
 import io.olake.fusion.server.dashboard.response.ErrorResponse;
 import io.olake.fusion.server.resource.OptimizerManager;
 import io.olake.fusion.server.table.TableManager;
+import io.olake.fusion.server.table.TableRuntimeProvider;
+import io.olake.fusion.server.table.TableServiceUnavailableException;
 import io.olake.fusion.server.terminal.TerminalManager;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
 import org.slf4j.Logger;
@@ -102,12 +106,14 @@ public class DashboardServer {
     this.settingController = new SettingController(serviceConfig, optimizerManager);
     ServerTableDescriptor tableDescriptor =
         new ServerTableDescriptor(catalogManager, tableManager, serviceConfig);
+    TableRuntimeProvider tableRuntimeProvider = new TableRuntimeProvider(ams::getTableService);
     this.tableController =
-        new TableController(catalogManager, tableManager, tableDescriptor, serviceConfig);
+        new TableController(
+            catalogManager, tableManager, tableDescriptor, serviceConfig, tableRuntimeProvider);
     this.terminalController = new TerminalController(terminalManager);
     this.versionController = new VersionController();
     OverviewManager manager = new OverviewManager(serviceConfig);
-    this.overviewController = new OverviewController(manager);
+    this.overviewController = new OverviewController(manager, tableRuntimeProvider, catalogManager);
     APITokenManager apiTokenManager = new APITokenManager();
     this.apiTokenController = new ApiTokenController(apiTokenManager);
     this.logController = new LogController();
@@ -218,12 +224,16 @@ public class DashboardServer {
       path(
           "/tables",
           () -> {
+            get("", tableController::getTableList);
             get(
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/details",
                 tableController::getTableDetail);
             get(
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/optimizing-processes",
                 tableController::getOptimizingProcesses);
+            get(
+                "/catalogs/{catalog}/dbs/{db}/tables/{table}/health-history",
+                tableController::getHealthHistory);
             get(
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/optimizing-types",
                 tableController::getOptimizingTypes);
@@ -253,6 +263,9 @@ public class DashboardServer {
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/consumers",
                 tableController::getTableConsumerInfos);
             post(
+                "/catalogs/{catalog}/dbs/{db}/tables/{table}/refresh",
+                tableController::refreshTable);
+            post(
                 "/catalogs/{catalog}/dbs/{db}/tables/{table}/optimizing-processes/{processId}/cancel",
                 tableController::cancelOptimizingProcess);
           });
@@ -261,7 +274,6 @@ public class DashboardServer {
       path(
           "/catalogs",
           () -> {
-            get("/{catalog}/databases/{db}/tables", tableController::getTableList);
             get("/{catalog}/databases", tableController::getDatabaseList);
             get("", tableController::getCatalogs);
             post("", catalogController::createCatalog);
@@ -396,6 +408,17 @@ public class DashboardServer {
       }
     } else if (e instanceof SignatureCheckException) {
       ctx.json(new ErrorResponse(HttpCode.FORBIDDEN, "Signature check failed", ""));
+    } else if (e instanceof IllegalArgumentException || e instanceof ValidationException) {
+      // an invalid request: a failed Preconditions.checkArgument, or a query parameter of the
+      // wrong type
+      ctx.json(new ErrorResponse(HttpCode.BAD_REQUEST, e.getMessage(), ""));
+    } else if (e instanceof ObjectNotExistsException) {
+      ctx.json(new ErrorResponse(HttpCode.NOT_FOUND, e.getMessage(), ""));
+    } else if (e instanceof TableServiceUnavailableException) {
+      // the only error answered with its HTTP status too: OLake-UI's proxy treats only HTTP
+      // 400 and above as a failure, and its pages then show an error with Retry
+      ctx.status(HttpCode.SERVICE_UNAVAILABLE);
+      ctx.json(new ErrorResponse(HttpCode.SERVICE_UNAVAILABLE, e.getMessage(), ""));
     } else {
       ctx.json(new ErrorResponse(HttpCode.INTERNAL_SERVER_ERROR, e.getMessage(), ""));
     }

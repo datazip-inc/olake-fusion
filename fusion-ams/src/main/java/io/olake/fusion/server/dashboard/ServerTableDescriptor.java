@@ -27,7 +27,10 @@ import io.olake.fusion.config.Configurations;
 import io.olake.fusion.process.ProcessStatus;
 import io.olake.fusion.server.catalog.CatalogManager;
 import io.olake.fusion.server.catalog.ServerCatalog;
+import io.olake.fusion.server.dashboard.model.TableListItem;
 import io.olake.fusion.server.persistence.PersistentBase;
+import io.olake.fusion.server.persistence.mapper.TableProcessMapper;
+import io.olake.fusion.server.process.TableProcessMeta;
 import io.olake.fusion.server.table.TableManager;
 import io.olake.fusion.table.descriptor.ConsumerInfo;
 import io.olake.fusion.table.descriptor.DDLInfo;
@@ -45,6 +48,7 @@ import org.apache.iceberg.util.ThreadPools;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.concurrent.ExecutorService;
@@ -131,11 +135,17 @@ public class ServerTableDescriptor extends PersistentBase {
   }
 
   public Pair<List<OptimizingProcessInfo>, Integer> getOptimizingProcessesInfo(
-      TableIdentifier tableIdentifier, String type, ProcessStatus status, int limit, int offset) {
+      TableIdentifier tableIdentifier,
+      String type,
+      ProcessStatus status,
+      Long startedAfter,
+      Long processId,
+      int limit,
+      int offset) {
     FusionTable fusionTable = loadTable(tableIdentifier);
     FormatTableDescriptor formatTableDescriptor = formatDescriptorMap.get(fusionTable.format());
     return formatTableDescriptor.getOptimizingProcessesInfo(
-        fusionTable, type, status, limit, offset);
+        fusionTable, type, status, startedAfter, processId, limit, offset);
   }
 
   public List<OptimizingTaskInfo> getOptimizingProcessTaskInfos(
@@ -154,5 +164,28 @@ public class ServerTableDescriptor extends PersistentBase {
   private FusionTable loadTable(TableIdentifier identifier) {
     ServerCatalog catalog = catalogManager.getServerCatalog(identifier.getCatalog());
     return catalog.loadTable(identifier.getDatabase(), identifier.getTableName());
+  }
+
+  /**
+   * The latest run per job for each table, one query for all of them; see {@link
+   * TableListItem#noRuns()}.
+   */
+  public Map<Long, Map<String, TableListItem.LastRun>> getLastRuns(List<Long> tableIds) {
+    Map<Long, Map<String, TableListItem.LastRun>> result = new HashMap<>();
+    if (!tableIds.isEmpty()) {
+      for (TableProcessMeta run :
+          getAs(TableProcessMapper.class, mapper -> mapper.selectLastProcesses(tableIds))) {
+        result
+            .computeIfAbsent(run.getTableId(), id -> TableListItem.noRuns())
+            .put(
+                run.getProcessType().toLowerCase(Locale.ROOT),
+                new TableListItem.LastRun(
+                    run.getStatus().name(),
+                    // 0 while the run is going
+                    run.getFinishTime() > 0 ? run.getFinishTime() : null,
+                    String.valueOf(run.getProcessId())));
+      }
+    }
+    return result;
   }
 }
