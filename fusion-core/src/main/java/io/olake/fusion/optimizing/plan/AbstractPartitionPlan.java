@@ -39,6 +39,7 @@ import org.apache.iceberg.util.Pair;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -278,13 +279,19 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
   protected void disposeUndersizedSegmentFile(SplitTask splitTask) {
     Optional<DataFile> dataFile = splitTask.getRewriteDataFiles().stream().findFirst();
     if (dataFile.isPresent()) {
-      DataFile rewriteDataFile = dataFile.get();
-      List<ContentFile<?>> deletes = new ArrayList<>(splitTask.getDeleteFiles());
-      if (evaluator().segmentShouldRewritePos(rewriteDataFile, deletes)) {
-        rewritePosDataFiles.put(rewriteDataFile, deletes);
-      } else {
-        reservedDeleteFiles(deletes);
-      }
+      deferSegmentFile(dataFile.get(), new ArrayList<>(splitTask.getDeleteFiles()));
+    }
+  }
+
+  /**
+   * Keeps delete files consistent when a segment file is not rewritten as data: either queue it
+   * for position-delete handling or reserve its existing delete files.
+   */
+  private void deferSegmentFile(DataFile dataFile, List<ContentFile<?>> deletes) {
+    if (evaluator().segmentShouldRewritePos(dataFile, deletes)) {
+      rewritePosDataFiles.put(dataFile, deletes);
+    } else {
+      reservedDeleteFiles(deletes);
     }
   }
 
@@ -373,15 +380,30 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
     public List<SplitTask> splitTasks(int targetTaskCount) {
       List<SplitTask> results = Lists.newArrayList();
       List<FileTask> fileTasks = Lists.newArrayList();
-      // bin-packing for undersized segment files
-      undersizedSegmentFiles.forEach(
-          (dataFile, deleteFiles) -> fileTasks.add(new FileTask(dataFile, deleteFiles, true)));
-      for (SplitTask splitTask : genSplitTasks(fileTasks)) {
-        if (splitTask.getRewriteDataFiles().size() > 1) {
-          results.add(splitTask);
-          continue;
+      if (getOptimizingType() == OptimizingType.MINOR) {
+        // MINOR (Lite) only rewrites fragment files and handles delete files; defer segment
+        // rewrites and undersized segment merges to MAJOR (Medium) or FULL runs.
+        undersizedSegmentFiles.forEach(AbstractPartitionPlan.this::deferSegmentFile);
+        Iterator<Map.Entry<DataFile, List<ContentFile<?>>>> iterator =
+            rewriteDataFiles.entrySet().iterator();
+        while (iterator.hasNext()) {
+          Map.Entry<DataFile, List<ContentFile<?>>> entry = iterator.next();
+          if (!evaluator().isFragmentFile(entry.getKey())) {
+            deferSegmentFile(entry.getKey(), entry.getValue());
+            iterator.remove();
+          }
         }
-        disposeUndersizedSegmentFile(splitTask);
+      } else {
+        // bin-packing for undersized segment files
+        undersizedSegmentFiles.forEach(
+            (dataFile, deleteFiles) -> fileTasks.add(new FileTask(dataFile, deleteFiles, true)));
+        for (SplitTask splitTask : genSplitTasks(fileTasks)) {
+          if (splitTask.getRewriteDataFiles().size() > 1) {
+            results.add(splitTask);
+            continue;
+          }
+          disposeUndersizedSegmentFile(splitTask);
+        }
       }
 
       // bin-packing for fragment file and rewrite pos data file
