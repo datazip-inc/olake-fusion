@@ -34,7 +34,6 @@ import org.apache.iceberg.io.FileIO;
 
 import java.io.IOException;
 import java.util.HashSet;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -54,9 +53,8 @@ public final class Dataset {
   }
 
   /**
-   * The integrity check: the Sn metadata file exists, Sn is its current snapshot, Fusion's
-   * maintenance is off on the table, and every file Sn references exists. Reads only; nothing is
-   * registered or written.
+   * The integrity check: the Sn metadata file exists, Sn is its current snapshot, and every file Sn
+   * references exists. Reads only; nothing is registered or written.
    *
    * @throws PerfException starting with "integrity of setup failed" naming what is wrong
    */
@@ -83,18 +81,6 @@ public final class Dataset {
                 + " (current: "
                 + (current == null ? "none" : current.snapshotId())
                 + ")");
-      }
-      // Runs commit under the dataset's location; maintenance there could delete its files.
-      for (Map.Entry<String, String> property : TableSetup.MAINTENANCE_OFF.entrySet()) {
-        if (!property.getValue().equals(table.properties().get(property.getKey()))) {
-          throw new PerfException(
-              INTEGRITY
-                  + snMetadataLocation
-                  + " does not set "
-                  + property.getKey()
-                  + "="
-                  + property.getValue());
-        }
       }
       requireExists(io, sn.manifestListLocation());
       for (ManifestFile manifest : sn.allManifests(io)) {

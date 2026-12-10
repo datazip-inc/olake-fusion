@@ -61,7 +61,8 @@ containers:
       spark-conf.spark.shuffle.service.enabled: "false"
       spark-conf.spark.dynamicAllocation.shuffleTracking.enabled: "true"
       spark-conf.spark.driver.memory: "1g"
-      spark-conf.spark.executor.memory: "1g"
+      # as the Helm chart (helm/olake values.yaml): Full at SF 10 does not fit in 1g
+      spark-conf.spark.executor.memory: "4g"
       spark-conf.spark.executor.cores: "1"
       spark-conf.spark.executor.maxNumFailures: "2147483647"
       spark-conf.spark.executor.failuresValidityInterval: "10ms"

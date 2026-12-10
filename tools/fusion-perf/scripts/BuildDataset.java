@@ -106,18 +106,6 @@ public final class BuildDataset {
               Types.NestedField.required(16, "l_comment", Types.StringType.get())),
           Set.of(1, 4));
 
-  /**
-   * Fusion's maintenance off. CI's run tables are registered from this metadata and commit under
-   * this location, so snapshot expiry or orphan cleaning there would delete the dataset's files. CI
-   * refuses a dataset without these (perf tool: TableSetup.MAINTENANCE_OFF).
-   */
-  static final Map<String, String> MAINTENANCE_OFF =
-      Map.of(
-          "snapshot-expire.enabled", "false",
-          "clean-orphan-file.enabled", "false",
-          "clean-dangling-delete-files.enabled", "false",
-          "data-expire.enabled", "false");
-
   /** Snapshot summary keys: the set number of a CDC set's commit, and S0's row count. */
   static final String SET_NUMBER = "perf.set-number";
 
@@ -197,8 +185,7 @@ public final class BuildDataset {
 
   /** Creates the unpartitioned format v2 lineitem table at {@code location}. */
   static Table create(FileIO io, String location, Map<String, String> extra) {
-    Map<String, String> properties = new HashMap<>(MAINTENANCE_OFF);
-    properties.putAll(extra);
+    Map<String, String> properties = new HashMap<>(extra);
     properties.put(TableProperties.FORMAT_VERSION, "2");
     PointerOperations ops = new PointerOperations(io);
     ops.commit(

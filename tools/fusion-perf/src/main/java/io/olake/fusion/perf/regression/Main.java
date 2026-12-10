@@ -70,9 +70,9 @@ import java.util.Map;
  * the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR <type>} (the
  * Fusion run failed, was skipped, timed out, committed nothing or more than once) or {@code ERROR
  * setup} (settings, stack, baseline file, or "integrity of setup failed" when the Sn metadata file
- * is missing, Sn is not its current snapshot, maintenance is not off, or a file Sn references is
- * missing) gives 2. On 1 or 2 no baseline is written. Runners are noisy and each type runs once:
- * re-run a {@code FAIL} once before looking for a cause.
+ * is missing, Sn is not its current snapshot, or a file Sn references is missing) gives 2. On 1 or
+ * 2 no baseline is written. Runners are noisy and each type runs once: re-run a {@code FAIL} once
+ * before looking for a cause.
  *
  * <p>CI is {@code .github/workflows/performance-regression.yml}; its header lists the repository
  * variables. Run it locally the same way, from the repository root, with Docker and JDK 17 (the
@@ -97,7 +97,7 @@ import java.util.Map;
  * <p>{@code /tmp/perf.properties} is {@code config/regression.properties} with {@code
  * regression.dataset-metadata} and {@code regression.dataset-snapshot-id} set to the two values the
  * script prints. Each run registers its table under a new name, so one stack can run the test
- * several times; {@code scripts/try_cycles.sh} runs it on a fresh stack per cycle.
+ * several times.
  */
 public final class Main {
   private static final Logger LOG = LoggerFactory.getLogger(Main.class);
