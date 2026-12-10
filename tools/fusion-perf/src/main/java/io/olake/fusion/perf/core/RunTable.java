@@ -22,6 +22,7 @@ package io.olake.fusion.perf.core;
 
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.Catalog;
+import org.apache.iceberg.catalog.SupportsNamespaces;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,7 +40,7 @@ public final class RunTable {
 
   /** Registers {@code id} at the dataset's Sn. */
   public static Table register(Catalog catalog, TableIdentifier id, Dataset dataset) {
-    TableSetup.createNamespaceIfMissing(catalog, id);
+    createNamespaceIfMissing(catalog, id);
     Table table = catalog.registerTable(id, dataset.snMetadataLocation());
     LOG.info(
         "{}: registered from {} at snapshot {}",
@@ -47,6 +48,14 @@ public final class RunTable {
         dataset.snMetadataLocation(),
         dataset.snSnapshotId());
     return table;
+  }
+
+  /** Creates the table's namespace when the catalog has namespaces and it is missing. */
+  private static void createNamespaceIfMissing(Catalog catalog, TableIdentifier id) {
+    if (catalog instanceof SupportsNamespaces
+        && !((SupportsNamespaces) catalog).namespaceExists(id.namespace())) {
+      ((SupportsNamespaces) catalog).createNamespace(id.namespace());
+    }
   }
 
   /**
