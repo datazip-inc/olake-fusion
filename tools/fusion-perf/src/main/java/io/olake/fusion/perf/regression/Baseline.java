@@ -41,9 +41,9 @@ import java.util.Optional;
 import java.util.function.Function;
 
 /**
- * Durations and executor resources of the last passing runs per type. Stored as one JSON file; CI
- * keeps it as a GitHub artifact per branch. To start a branch's baseline again, delete its
- * artifact.
+ * Durations, resources and Q1 latencies of the last passing runs per type, and Q1's latency at Sn
+ * of the same runs. Stored as one JSON file; CI keeps it as a GitHub artifact per branch. To start
+ * a branch's baseline again, delete its artifact.
  */
 public final class Baseline {
   private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -54,12 +54,15 @@ public final class Baseline {
     private final String commit;
     private final String date;
     private final ResourceUsage resources;
+    private final Long queryMs;
 
-    public Entry(long durationMs, String commit, String date, ResourceUsage resources) {
+    public Entry(
+        long durationMs, String commit, String date, ResourceUsage resources, Long queryMs) {
       this.durationMs = durationMs;
       this.commit = commit;
       this.date = date;
       this.resources = resources;
+      this.queryMs = queryMs;
     }
 
     public long durationMs() {
@@ -78,19 +81,26 @@ public final class Baseline {
     public ResourceUsage resources() {
       return resources;
     }
+
+    /** Q1's latency after the run, or null when it was not run. */
+    public Long queryMs() {
+      return queryMs;
+    }
   }
 
   private final Map<CompactionType, List<Entry>> history;
+  private final List<Long> snQueryMs;
 
-  private Baseline(Map<CompactionType, List<Entry>> history) {
+  private Baseline(Map<CompactionType, List<Entry>> history, List<Long> snQueryMs) {
     Map<CompactionType, List<Entry>> copy = new EnumMap<>(CompactionType.class);
     history.forEach((type, entries) -> copy.put(type, List.copyOf(entries)));
     this.history = Collections.unmodifiableMap(copy);
+    this.snQueryMs = List.copyOf(snQueryMs);
   }
 
   /** An empty baseline: every type is a first run. */
   public static Baseline empty() {
-    return new Baseline(Map.of());
+    return new Baseline(Map.of(), List.of());
   }
 
   /**
@@ -117,11 +127,14 @@ public final class Baseline {
                           entry.path("durationMs").asLong(),
                           entry.path("commit").asText(),
                           entry.path("date").asText(),
-                          resources.isObject() ? resources(resources) : null));
+                          resources.isObject() ? resources(resources) : null,
+                          entry.hasNonNull("queryMs") ? entry.path("queryMs").asLong() : null));
                 }
                 history.put(CompactionType.parse(field.getKey()), entries);
               });
-      return Optional.of(new Baseline(history));
+      List<Long> snQueryMs = new ArrayList<>();
+      root.path("snQueryMs").forEach(value -> snQueryMs.add(value.asLong()));
+      return Optional.of(new Baseline(history, snQueryMs));
     } catch (IOException | RuntimeException e) {
       throw new PerfException("Failed to read baseline " + file + ": " + e.getMessage(), e);
     }
@@ -139,6 +152,29 @@ public final class Baseline {
         .getOrDefault(type, List.of())
         .forEach(entry -> durations.add((double) entry.durationMs()));
     return median(durations);
+  }
+
+  /** The median Q1 latency after the type's passing runs that ran it, or empty when none did. */
+  public Optional<Double> queryMedian(CompactionType type) {
+    List<Double> values = new ArrayList<>();
+    for (Entry entry : history.getOrDefault(type, List.of())) {
+      if (entry.queryMs() != null) {
+        values.add((double) entry.queryMs());
+      }
+    }
+    return median(values);
+  }
+
+  /** How many passing runs timed Q1 at Sn. */
+  public int snQueryRuns() {
+    return snQueryMs.size();
+  }
+
+  /** The median Q1 latency at Sn of the passing runs, or empty when none ran it. */
+  public Optional<Double> snQueryMedian() {
+    List<Double> values = new ArrayList<>();
+    snQueryMs.forEach(value -> values.add((double) value));
+    return median(values);
   }
 
   /**
@@ -170,18 +206,30 @@ public final class Baseline {
             : (sorted.get(middle - 1) + sorted.get(middle)) / 2.0);
   }
 
-  /** This baseline with one passing run added per type, keeping the newest {@code keep} runs. */
-  public Baseline withRun(List<CompactionResult> results, String commit, String date, int keep) {
+  /**
+   * This baseline with one passing run added per type, and its Q1 latency at Sn (null: not run),
+   * keeping the newest {@code keep} runs.
+   */
+  public Baseline withRun(
+      List<CompactionResult> results, Long snQuery, String commit, String date, int keep) {
     Map<CompactionType, List<Entry>> updated = new EnumMap<>(CompactionType.class);
     history.forEach((type, entries) -> updated.put(type, new ArrayList<>(entries)));
     for (CompactionResult result : results) {
       List<Entry> entries = updated.computeIfAbsent(result.type(), any -> new ArrayList<>());
-      entries.add(new Entry(result.durationMs(), commit, date, result.resources()));
+      entries.add(
+          new Entry(result.durationMs(), commit, date, result.resources(), result.queryMs()));
       while (entries.size() > keep) {
         entries.remove(0);
       }
     }
-    return new Baseline(updated);
+    List<Long> sn = new ArrayList<>(snQueryMs);
+    if (snQuery != null) {
+      sn.add(snQuery);
+      while (sn.size() > keep) {
+        sn.remove(0);
+      }
+    }
+    return new Baseline(updated, sn);
   }
 
   /** Writes the resources as baseline.json and results.json store them. */
@@ -190,22 +238,50 @@ public final class Baseline {
         .put("executorCoreSeconds", resources.executorCoreSeconds())
         .put("executorsOomKilled", resources.executorsOomKilled());
     if (resources.driverCpuSeconds() != null) {
-      node.put("driverCpuSeconds", resources.driverCpuSeconds())
-          .put("driverMemoryStartBytes", resources.driverMemoryStartBytes())
-          .put("driverMemoryEndBytes", resources.driverMemoryEndBytes());
+      node.put("driverCpuSeconds", resources.driverCpuSeconds());
+    }
+    ResourceUsage.Memory memory = resources.memory();
+    if (memory != null) {
+      ObjectNode bytes = node.putObject("memoryBytes");
+      putIfSet(bytes, "driverPeak", memory.driverPeak());
+      putIfSet(bytes, "driverAvg", memory.driverAvg());
+      putIfSet(bytes, "executorPeak", memory.executorPeak());
+      putIfSet(bytes, "executorAvg", memory.executorAvg());
+      putIfSet(bytes, "totalPeak", memory.totalPeak());
+      putIfSet(bytes, "totalAvg", memory.totalAvg());
     }
   }
 
-  /** Reads what {@link #putResources} wrote; the driver's part is optional. */
+  private static void putIfSet(ObjectNode node, String key, Long value) {
+    if (value != null) {
+      node.put(key, value);
+    }
+  }
+
+  /** Reads what {@link #putResources} wrote; the driver's CPU and the memory are optional. */
   private static ResourceUsage resources(JsonNode node) {
-    boolean driver = node.hasNonNull("driverCpuSeconds");
+    JsonNode bytes = node.path("memoryBytes");
+    ResourceUsage.Memory memory =
+        bytes.isObject()
+            ? new ResourceUsage.Memory(
+                longOrNull(bytes, "driverPeak"),
+                longOrNull(bytes, "driverAvg"),
+                longOrNull(bytes, "executorPeak"),
+                longOrNull(bytes, "executorAvg"),
+                longOrNull(bytes, "totalPeak"),
+                longOrNull(bytes, "totalAvg"))
+            : null;
     return new ResourceUsage(
         node.path("executors").asInt(),
         node.path("executorCoreSeconds").asDouble(),
         node.path("executorsOomKilled").asInt(),
-        driver ? node.path("driverCpuSeconds").asDouble() : null,
-        driver ? node.path("driverMemoryStartBytes").asLong() : null,
-        driver ? node.path("driverMemoryEndBytes").asLong() : null);
+        List.of(),
+        node.hasNonNull("driverCpuSeconds") ? node.path("driverCpuSeconds").asDouble() : null,
+        memory);
+  }
+
+  private static Long longOrNull(JsonNode node, String key) {
+    return node.hasNonNull(key) ? node.path(key).asLong() : null;
   }
 
   public void write(Path file) {
@@ -224,8 +300,13 @@ public final class Baseline {
             if (entry.resources() != null) {
               putResources(node.putObject("resources"), entry.resources());
             }
+            if (entry.queryMs() != null) {
+              node.put("queryMs", entry.queryMs());
+            }
           }
         });
+    ArrayNode sn = root.putArray("snQueryMs");
+    snQueryMs.forEach(sn::add);
     try {
       Files.createDirectories(file.toAbsolutePath().getParent());
       Files.writeString(file, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root));

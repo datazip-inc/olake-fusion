@@ -88,6 +88,13 @@
             <groupId>org.apache.amoro</groupId>
             <artifactId>amoro-shade-jackson-2</artifactId>
         </dependency>
+        <!-- The user's query engine, reached over Spark Connect, for TPC-H Q1 after each run. The
+             build's Scala 2.13; the protocol does not depend on the server's Scala version -->
+        <dependency>
+            <groupId>org.apache.spark</groupId>
+            <artifactId>spark-connect-client-jvm_${scala.binary.version}</artifactId>
+            <version>${spark.version}</version>
+        </dependency>
         <!-- the root pom puts logging in test scope; the program logs through it at runtime -->
         <!-- slf4j 2 (slf4j.version) needs the slf4j2 binding -->
         <dependency>
