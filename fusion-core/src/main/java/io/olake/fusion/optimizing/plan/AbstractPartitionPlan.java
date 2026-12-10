@@ -284,8 +284,8 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
   }
 
   /**
-   * Keeps delete files consistent when a segment file is not rewritten as data: either queue it
-   * for position-delete handling or reserve its existing delete files.
+   * Keeps delete files consistent when a segment file is not rewritten as data: either queue it for
+   * position-delete handling or reserve its existing delete files.
    */
   private void deferSegmentFile(DataFile dataFile, List<ContentFile<?>> deletes) {
     if (evaluator().segmentShouldRewritePos(dataFile, deletes)) {
