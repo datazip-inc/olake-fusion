@@ -55,6 +55,7 @@ public final class FusionCompaction {
   private final Duration runTimeout;
   private final ExecutorPods executorPods;
   private final DriverPod driverPod;
+  private final MemorySampler memorySampler;
 
   /**
    * @param catalog the table's catalog name in Fusion
@@ -64,6 +65,8 @@ public final class FusionCompaction {
    *     measure resources
    * @param driverPod reads the optimizer's driver before and after the run, or null to not measure
    *     it; used only with {@code executorPods}
+   * @param memorySampler samples the optimizer's memory during the run, or null to not sample it;
+   *     used only with {@code executorPods}
    */
   public FusionCompaction(
       FusionApi fusion,
@@ -71,13 +74,15 @@ public final class FusionCompaction {
       long targetSizeBytes,
       Duration runTimeout,
       ExecutorPods executorPods,
-      DriverPod driverPod) {
+      DriverPod driverPod,
+      MemorySampler memorySampler) {
     this.fusion = fusion;
     this.catalog = catalog;
     this.targetSizeBytes = targetSizeBytes;
     this.runTimeout = runTimeout;
     this.executorPods = executorPods;
     this.driverPod = executorPods == null ? null : driverPod;
+    this.memorySampler = executorPods == null ? null : memorySampler;
   }
 
   /**
@@ -114,10 +119,15 @@ public final class FusionCompaction {
           }
         };
     readDriver.run();
+    List<MemorySampler.Sample> samples = List.of();
     FusionTableConfig.scheduleOnly(table, type, EVERY_MINUTE, targetSizeBytes);
     LOG.info("{}: {} cron set; waiting for Fusion to run it", table.name(), type);
     List<FusionProcess> started;
     try {
+      // No run starts before the cron is set; the samples outside the run are dropped later.
+      if (memorySampler != null) {
+        memorySampler.start();
+      }
       started =
           waitFor(
               id,
@@ -130,6 +140,9 @@ public final class FusionCompaction {
               readDriver);
     } finally {
       FusionTableConfig.clearCrons(table);
+      if (memorySampler != null) {
+        samples = memorySampler.stop();
+      }
     }
     if (started == null) {
       return CompactionResult.failed(type, null, "no run finished within " + describe(runTimeout));
@@ -151,7 +164,8 @@ public final class FusionCompaction {
     if (executorPods == null || result.errorReason().isPresent()) {
       return result;
     }
-    return result.withResources(resources(table, type, all.get(0), driverBefore, driverAfter));
+    return result.withResources(
+        resources(table, type, all.get(0), driverBefore, driverAfter, samples));
   }
 
   /** Checks the run against what one Fusion compaction of {@code type} commits. */
@@ -185,19 +199,31 @@ public final class FusionCompaction {
 
   /**
    * The resources of the run, or null when the executor pods cannot be read; without a driver
-   * reading before the run's start and one after it, the driver's part is left out. A run is never
-   * failed for its resources.
+   * reading before the run's start and one after it, the driver's CPU is left out, and without a
+   * memory sample during the run, the memory. A run is never failed for its resources.
    */
   private ResourceUsage resources(
       Table table,
       CompactionType type,
       FusionProcess run,
       List<DriverPod.Reading> driverBefore,
-      DriverPod.Reading driverAfter) {
+      DriverPod.Reading driverAfter,
+      List<MemorySampler.Sample> samples) {
     Instant start = Instant.ofEpochMilli(run.startTime());
+    Instant finish = Instant.ofEpochMilli(run.finishTime());
     try {
-      ResourceUsage usage =
-          ResourceUsage.of(executorPods.list(), start, Instant.ofEpochMilli(run.finishTime()));
+      ResourceUsage usage = ResourceUsage.of(executorPods.list(), start, finish);
+      if (memorySampler != null) {
+        ResourceUsage.Memory memory = ResourceUsage.Memory.of(samples, start, finish);
+        if (memory == null) {
+          LOG.warn(
+              "{}: {} run {}: memory not measured: no sample during the run",
+              table.name(),
+              type,
+              run.processId());
+        }
+        usage = usage.withMemory(memory);
+      }
       DriverPod.Reading before = null;
       for (DriverPod.Reading reading : driverBefore) {
         if (!reading.at().isAfter(start)) {

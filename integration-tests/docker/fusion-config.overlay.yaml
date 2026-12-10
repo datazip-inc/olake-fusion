@@ -63,6 +63,9 @@ containers:
       spark-conf.spark.driver.memory: "1g"
       # as the Helm chart (helm/olake values.yaml): Full at SF 10 does not fit in 1g
       spark-conf.spark.executor.memory: "4g"
+      # the default 0.10 (409m) gets 4g executors OOMKilled at SF 50; ExecutorMemoryUtil and the
+      # out-of-memory docs recommend 0.15 up to 6g
+      spark-conf.spark.executor.memoryOverheadFactor: "0.15"
       spark-conf.spark.executor.cores: "1"
       spark-conf.spark.executor.maxNumFailures: "2147483647"
       spark-conf.spark.executor.failuresValidityInterval: "10ms"

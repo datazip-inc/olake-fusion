@@ -29,16 +29,19 @@ import org.apache.iceberg.io.FileIO;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 
 /**
  * Connections of one run: the Iceberg catalog the test table lives in (the JDBC catalog Fusion also
- * reads), a FileIO on the same storage, and the Fusion REST API.
+ * reads), a FileIO on the same storage, the Fusion REST API and, when set, the optimizer's pods and
+ * the user's query engine.
  */
 public final class PerfEnv implements AutoCloseable {
   private static final String JDBC_CATALOG = "org.apache.iceberg.jdbc.JdbcCatalog";
   private static final String S3_FILE_IO = "org.apache.iceberg.aws.s3.S3FileIO";
+  private static final Duration MEMORY_SAMPLE_INTERVAL = Duration.ofSeconds(5);
 
   private final PerfConfig config;
   private final Catalog catalog;
@@ -47,6 +50,8 @@ public final class PerfEnv implements AutoCloseable {
   private final FusionApi fusion;
   private final ExecutorPods executorPods;
   private final DriverPod driverPod;
+  private final MemorySampler memorySampler;
+  private final QueryEngine queryEngine;
 
   public PerfEnv(PerfConfig config) {
     this.config = config;
@@ -63,6 +68,11 @@ public final class PerfEnv implements AutoCloseable {
     String kubectl = config.get("k8s.kubectl", null);
     this.executorPods = kubectl == null ? null : new ExecutorPods(new Kubectl(kubectl));
     this.driverPod = kubectl == null ? null : new DriverPod(new Kubectl(kubectl));
+    this.memorySampler =
+        kubectl == null ? null : new MemorySampler(new Kubectl(kubectl), MEMORY_SAMPLE_INTERVAL);
+    String sparkConnect = config.get("query.spark-connect-url", null);
+    this.queryEngine =
+        sparkConnect == null ? null : new QueryEngine(sparkConnect, config, fusionCatalog());
   }
 
   /** The catalog name in Fusion; the local Iceberg catalog uses the same name. */
@@ -97,6 +107,19 @@ public final class PerfEnv implements AutoCloseable {
   /** The optimizer's driver ({@code k8s.kubectl}), or null when resources are not measured. */
   public DriverPod driverPod() {
     return driverPod;
+  }
+
+  /**
+   * Samples the optimizer's driver and executor memory ({@code k8s.kubectl}), or null when
+   * resources are not measured.
+   */
+  public MemorySampler memorySampler() {
+    return memorySampler;
+  }
+
+  /** The user's query engine ({@code query.spark-connect-url}), or null when Q1 is not run. */
+  public QueryEngine queryEngine() {
+    return queryEngine;
   }
 
   /** A JDBC catalog with S3FileIO, matching the catalog registered in Fusion. */
@@ -137,6 +160,9 @@ public final class PerfEnv implements AutoCloseable {
 
   @Override
   public void close() {
+    if (queryEngine != null) {
+      queryEngine.close();
+    }
     io.close();
     if (catalog instanceof Closeable) {
       try {

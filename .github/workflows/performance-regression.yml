@@ -17,9 +17,10 @@
 # Modified by Datazip Inc. in 2026
 
 # Compaction performance regression test (issue #133, io.olake.fusion.perf.regression.Main): on the
-# integration-test stack (core services only), register a table on the pre-built TPC-H dataset in
-# S3, run Lite (Minor), Medium (Major) and Full once each from its Sn, and compare each run's
-# duration with the median of the last passing runs of the same branch. A red run is a signal; it
+# integration-test stack (core services and the Spark Connect query engine), register a table on
+# the pre-built TPC-H dataset in S3, run Lite (Minor), Medium (Major) and Full once each from its
+# Sn, and compare each run's duration with the median of the last passing runs of the same branch.
+# TPC-H Q1 is timed at Sn and after each run, and must return the same result every time. A red run is a signal; it
 # blocks no PR and no release.
 #   exit 0 pass, 1 regression, 2 error (no verdict)
 # A push to staging or master compares with, and on a pass updates, that branch's baseline
@@ -152,11 +153,13 @@ jobs:
           regression.dataset-snapshot-id=$PERF_DATASET_SNAPSHOT_ID
           EOF
 
-      # bootstrap.sh registers olake_iceberg on S3 with these credentials (S3_WAREHOUSE set).
+      # bootstrap.sh registers olake_iceberg on S3 with these credentials (S3_WAREHOUSE set). Spark
+      # Connect reads S3 with the tool's credentials, which the tool sets on its own session.
       - name: Start the core stack
         env:
           S3_WAREHOUSE: s3://${{ vars.PERF_BUCKET }}/warehouse/
-        run: ./integration-tests/scripts/stack.sh up --core
+          TEST_SPARK_CONNECT_MEMORY: 4g
+        run: ./integration-tests/scripts/stack.sh up --core --spark-connect
 
       # No artifact (or only expired ones): no file, so every type is a first run. Any API error
       # fails the run instead, so an outage never resets the baseline silently. Only artifacts of
@@ -196,7 +199,9 @@ jobs:
           if [[ "$SAVE_BASELINE" == "true" ]]; then
             args+=(--baseline-out "$OUT/baseline-out/baseline.json")
           fi
-          java -cp "tools/fusion-perf/target/classes:$(cat tools/fusion-perf/target/classpath.txt)" \
+          # The Spark Connect client's Arrow reader needs java.nio open (as in integration-tests).
+          java --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
+            -cp "tools/fusion-perf/target/classes:$(cat tools/fusion-perf/target/classpath.txt)" \
             io.olake.fusion.perf.regression.Main "${args[@]}"
 
       # The AWS credentials are catalog properties in Fusion; the results artifact is readable by

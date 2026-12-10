@@ -146,6 +146,8 @@ services:
       - "${TEST_SPARK_CONNECT_PORT:-15002}:15002"
     environment:
       AWS_REGION: us-east-1
+      # The performance test sets 4g: its Q1 reads a large table with many equality deletes.
+      SPARK_DRIVER_MEMORY: ${TEST_SPARK_CONNECT_MEMORY:-1g}
 
   # The user's Hive Metastore, behind the olake_hive catalog. Its own metadata is in an embedded
   # Derby database, so it starts empty with every stack.

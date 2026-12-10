@@ -21,6 +21,7 @@
 package io.olake.fusion.perf.regression;
 
 import io.olake.fusion.perf.core.CompactionResult;
+import io.olake.fusion.perf.core.CompactionType;
 import io.olake.fusion.perf.core.Dataset;
 import io.olake.fusion.perf.core.PerfConfig;
 import io.olake.fusion.perf.core.PerfEnv;
@@ -34,13 +35,16 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * Entry point of the compaction performance regression test.
@@ -53,26 +57,32 @@ import java.util.Map;
  *   --config FILE          settings (default tools/fusion-perf/config/regression.properties)
  *   --baseline-file FILE   baseline to compare with; missing file: first run
  *   --baseline-out FILE    where the updated baseline is written, only on exit code 0
- *   --summary-file FILE    the result table is appended here (for example $GITHUB_STEP_SUMMARY)
- *   --results-dir DIR      results.json with every run (default target/perf-results)
+ *   --summary-file FILE    the result tables are appended here (for example $GITHUB_STEP_SUMMARY)
+ *   --results-dir DIR      results.json with every run, and each run's logs under logs/runs
+ *                          (default target/perf-results)
  * </pre>
  *
- * <p>The output is one table (see {@link ResultTable}): per type (Lite, Medium, Full), the
- * baseline's medians above the current run, with the duration, the verdict and, with {@code
- * k8s.kubectl} set, the resources: the executors that ran during the run, their core-seconds
- * (requested cores times their running time inside the run), the OOM-killed ones, and the driver's
- * CPU-seconds during the run and its memory working set just before and just after it (from the
- * kubelet's cAdvisor metrics). Resources are for information; they never change the exit code, and
- * a resource that cannot be read is "-". Errors follow the table as {@code ERROR} lines.
+ * <p>The report (see {@link Report}) follows the integration tests' layout: a header with the
+ * counts and the wall time, then two tables (see {@link ResultTable}), per type (Lite, Medium,
+ * Full) the baseline's medians above the current run. Runs: the verdict, the duration, TPC-H Q1's
+ * latency after the run (with {@code query.spark-connect-url}; the table starts with Q1 at Sn,
+ * before any compaction), the executors that ran during the run and the OOM-killed ones. Resources
+ * (with {@code k8s.kubectl}): the executors' core-seconds (requested cores times their running time
+ * inside the run), the driver's CPU-seconds, and the peak and average memory working set of the
+ * driver, of the executors and of both together, sampled every 5 s from the kubelet's cAdvisor
+ * metrics. Latencies and resources are for information; they never change the exit code, and a
+ * value that cannot be read is "-". Every error follows the tables with its run's executor pods and
+ * logs; each run's optimizer logs are copied to {@code logs/runs/<type>/} of the results directory.
  *
  * <p>Exit codes: 0 pass, 1 regression, 2 error (no verdict). One verdict per type (see {@link
  * Verdict}): {@code PASS}, {@code IMPROVED} and {@code FIRST RUN} give 0, {@code FAIL} (slower than
  * the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR <type>} (the
- * Fusion run failed, was skipped, timed out, committed nothing or more than once) or {@code ERROR
- * setup} (settings, stack, baseline file, or "integrity of setup failed" when the Sn metadata file
- * is missing, Sn is not its current snapshot, or a file Sn references is missing) gives 2. On 1 or
- * 2 no baseline is written. Runners are noisy and each type runs once: re-run a {@code FAIL} once
- * before looking for a cause.
+ * Fusion run failed, was skipped, timed out, committed nothing or more than once, or Q1 after it
+ * failed or returned another result than at Sn) or {@code ERROR setup} (settings, stack, baseline
+ * file, Q1 at Sn failed, or "integrity of setup failed" when the Sn metadata file is missing, Sn is
+ * not its current snapshot, or a file Sn references is missing) gives 2. On 1 or 2 no baseline is
+ * written. Runners are noisy and each type runs once: re-run a {@code FAIL} once before looking for
+ * a cause.
  *
  * <p>CI is {@code .github/workflows/performance-regression.yml}; its header lists the repository
  * variables. Run it locally the same way, from the repository root, with Docker and JDK 17 (the
@@ -83,14 +93,15 @@ import java.util.Map;
  *   make integration-test-build integration-test-images
  *   ./mvnw -q -Pfusion-perf,skip-dashboard-build -Drat.skip=true -DskipTests -pl tools/fusion-perf \
  *     package dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
- *   perf() { java -cp "tools/fusion-perf/target/classes:$(cat tools/fusion-perf/target/classpath.txt)" \
+ *   perf() { java --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
+ *     -cp "tools/fusion-perf/target/classes:$(cat tools/fusion-perf/target/classpath.txt)" \
  *     io.olake.fusion.perf.regression.Main --config /tmp/perf.properties "$@"; }
- *   ./integration-tests/scripts/stack.sh up --core
+ *   TEST_SPARK_CONNECT_MEMORY=4g ./integration-tests/scripts/stack.sh up --core --spark-connect
  *   AWS_ACCESS_KEY_ID=admin AWS_SECRET_ACCESS_KEY=password tools/fusion-perf/scripts/build_dataset.sh \
  *     --location s3://warehouse/perf/datasets/local-1/ --s3-endpoint http://localhost:19000
  *   perf --regression --baseline-out /tmp/perf-baseline.json
  *   ./integration-tests/scripts/stack.sh down --keep-storage     # MinIO keeps the dataset
- *   ./integration-tests/scripts/stack.sh up --core
+ *   TEST_SPARK_CONNECT_MEMORY=4g ./integration-tests/scripts/stack.sh up --core --spark-connect
  *   perf --regression --baseline-file /tmp/perf-baseline.json
  * </pre>
  *
@@ -130,8 +141,9 @@ public final class Main {
     Path summary = path(options, "summary-file", null);
     Path resultsDir = path(options, "results-dir", "target/perf-results");
 
+    long started = System.currentTimeMillis();
     List<Verdict> verdicts = new ArrayList<>();
-    List<CompactionResult> results = List.of();
+    RegressionRun.Results results = null;
     Baseline baseline = Baseline.empty();
     try {
       PerfConfig config =
@@ -149,7 +161,7 @@ public final class Main {
                   ? Baseline.empty()
                   : Baseline.read(baselineFile).orElse(Baseline.empty());
           results = run.compactDataset(dataset, runId());
-          verdicts.addAll(run.verdicts(results, baseline));
+          verdicts.addAll(run.verdicts(results.types(), baseline));
           Path baselineOut = path(options, "baseline-out", null);
           if (baselineOut != null && Verdict.exitCode(verdicts) == 0) {
             run.updatedBaseline(
@@ -166,51 +178,54 @@ public final class Main {
       verdicts.add(Verdict.setupError(e.getClass().getSimpleName() + ": " + e.getMessage()));
     }
     int exitCode = Verdict.exitCode(verdicts);
-    report(verdicts, baseline, results, exitCode, summary, resultsDir);
+    report(verdicts, baseline, results, exitCode, summary, resultsDir, started);
     return exitCode;
   }
 
   /**
-   * Prints the verdict and resource lines, appends them to the summary file and writes
-   * results.json.
+   * Prints the report, in the integration tests' style: a header with the counts and the wall time,
+   * the runs and resources tables, then every error with the logs that cover it. Appends the tables
+   * and errors to the summary file, copies each run's optimizer logs into its own directory and
+   * writes results.json.
    */
   private static void report(
       List<Verdict> verdicts,
       Baseline baseline,
-      List<CompactionResult> results,
+      RegressionRun.Results results,
       int exitCode,
       Path summary,
-      Path resultsDir) {
-    String table = ResultTable.render(results, verdicts, baseline);
-    StringBuilder errors = new StringBuilder();
-    verdicts.stream()
-        .filter(verdict -> verdict.outcome() == Verdict.Outcome.ERROR)
-        .forEach(verdict -> errors.append(verdict.line()).append('\n'));
-    System.out.print(table + (table.isEmpty() ? "" : "\n") + errors);
+      Path resultsDir,
+      long started) {
+    List<CompactionResult> types = results == null ? List.of() : results.types();
+    Map<CompactionType, Path> logs = collectLogs(types, resultsDir);
+    ResultTable table = ResultTable.of(results, verdicts, baseline);
+    System.out.print(
+        Report.text(verdicts, types, table, logs, System.currentTimeMillis() - started));
     try {
       if (summary != null && !verdicts.isEmpty()) {
         Files.writeString(
             summary,
-            "## Compaction performance regression\n\n"
-                + (table.isEmpty() ? "" : table + "\n")
-                + (errors.length() == 0 ? "" : "```\n" + errors + "```\n\n")
-                + "Exit code "
-                + exitCode
-                + "\n",
+            Report.markdown(verdicts, table, exitCode),
             StandardOpenOption.CREATE,
             StandardOpenOption.APPEND);
       }
       ObjectNode root = MAPPER.createObjectNode().put("exitCode", exitCode);
+      if (results != null && results.snQueryMs() != null) {
+        root.put("snQueryMs", results.snQueryMs());
+      }
       ArrayNode runs = root.putArray("runs");
-      for (CompactionResult result : results) {
+      for (CompactionResult result : types) {
         ObjectNode run =
             runs.addObject()
                 .put("type", result.type().name().toLowerCase(Locale.ROOT))
                 .put("processId", result.processId())
                 .put("durationMs", result.durationMs())
+                .put("queryMs", result.queryMs())
                 .put("error", result.error());
         if (result.resources() != null) {
           Baseline.putResources(run.putObject("resources"), result.resources());
+          ArrayNode pods = run.putArray("executorPods");
+          result.resources().executorPods().forEach(pods::add);
         }
       }
       ArrayNode lines = root.putArray("verdicts");
@@ -222,6 +237,44 @@ public final class Main {
     } catch (IOException e) {
       LOG.error("Failed to write the summary or results: {}", e.getMessage());
     }
+  }
+
+  /**
+   * Copies each run's optimizer logs (AMS writes one directory per process under {@code
+   * $TEST_LOG_DIR/compaction}, as the stack mounts it) to {@code logs/runs/<type>/} of the results
+   * directory, which CI uploads. Best effort: a type whose logs cannot be copied has no entry.
+   */
+  private static Map<CompactionType, Path> collectLogs(
+      List<CompactionResult> results, Path resultsDir) {
+    Path compaction = Path.of(env("TEST_LOG_DIR", "/tmp/fusion-test-logs")).resolve("compaction");
+    Map<CompactionType, Path> collected = new EnumMap<>(CompactionType.class);
+    for (CompactionResult result : results) {
+      if (result.processId() == null) {
+        continue;
+      }
+      Path from = compaction.resolve(result.processId());
+      Path into =
+          resultsDir
+              .resolve("logs")
+              .resolve("runs")
+              .resolve(ResultTable.name(result.type()))
+              .resolve("compaction")
+              .resolve(result.processId());
+      try (Stream<Path> files = Files.list(from)) {
+        Files.createDirectories(into);
+        for (Path file : (Iterable<Path>) files.filter(Files::isRegularFile)::iterator) {
+          Files.copy(file, into.resolve(file.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+        collected.put(result.type(), into.getParent().getParent());
+      } catch (IOException e) {
+        LOG.warn(
+            "Could not collect the logs of {} run {}: {}",
+            result.type(),
+            result.processId(),
+            e.getMessage());
+      }
+    }
+    return collected;
   }
 
   /** The workflow run (and attempt), or a local timestamp; names the run's table. */

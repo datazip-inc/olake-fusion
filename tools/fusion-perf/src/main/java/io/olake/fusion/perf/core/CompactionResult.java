@@ -24,7 +24,7 @@ import java.util.Optional;
 
 /**
  * The outcome of one compaction run: its duration when it ran as expected, otherwise the reason it
- * cannot be measured.
+ * cannot be measured; with its resources and the Q1 latency after it, when measured.
  */
 public final class CompactionResult {
   private final CompactionType type;
@@ -32,31 +32,44 @@ public final class CompactionResult {
   private final Long durationMs;
   private final String error;
   private final ResourceUsage resources;
+  private final Long queryMs;
 
   private CompactionResult(
       CompactionType type,
       String processId,
       Long durationMs,
       String error,
-      ResourceUsage resources) {
+      ResourceUsage resources,
+      Long queryMs) {
     this.type = type;
     this.processId = processId;
     this.durationMs = durationMs;
     this.error = error;
     this.resources = resources;
+    this.queryMs = queryMs;
   }
 
   public static CompactionResult measured(CompactionType type, String processId, long durationMs) {
-    return new CompactionResult(type, processId, durationMs, null, null);
+    return new CompactionResult(type, processId, durationMs, null, null, null);
   }
 
   public static CompactionResult failed(CompactionType type, String processId, String error) {
-    return new CompactionResult(type, processId, null, error, null);
+    return new CompactionResult(type, processId, null, error, null, null);
   }
 
   /** This result with the run's executor resources. */
   public CompactionResult withResources(ResourceUsage usage) {
-    return new CompactionResult(type, processId, durationMs, error, usage);
+    return new CompactionResult(type, processId, durationMs, error, usage, queryMs);
+  }
+
+  /** This result with the Q1 latency after the run. */
+  public CompactionResult withQueryMs(long millis) {
+    return new CompactionResult(type, processId, durationMs, error, resources, millis);
+  }
+
+  /** This run as failed, keeping what was measured for the report. */
+  public CompactionResult asFailed(String reason) {
+    return new CompactionResult(type, processId, durationMs, reason, resources, queryMs);
   }
 
   /** The requested compaction type. */
@@ -69,7 +82,7 @@ public final class CompactionResult {
     return processId;
   }
 
-  /** The run's duration, or null on error. */
+  /** The run's duration, or null when the run was not measured. */
   public Long durationMs() {
     return durationMs;
   }
@@ -82,6 +95,11 @@ public final class CompactionResult {
   /** The run's executor resources, or null when they were not measured. */
   public ResourceUsage resources() {
     return resources;
+  }
+
+  /** How long TPC-H Q1 took on the table after the run, or null when it was not run. */
+  public Long queryMs() {
+    return queryMs;
   }
 
   public Optional<String> errorReason() {
