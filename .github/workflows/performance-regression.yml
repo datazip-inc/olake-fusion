@@ -53,6 +53,8 @@ on:
     branches:
       - staging
       - master
+      # TEMPORARY: run on pushes to the PR branch before the workflow is on master; remove before merge
+      - 'chore(tests)/performance-regression'
   workflow_dispatch:
 
 permissions:
