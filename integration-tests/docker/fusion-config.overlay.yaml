@@ -61,11 +61,18 @@ containers:
       spark-conf.spark.shuffle.service.enabled: "false"
       spark-conf.spark.dynamicAllocation.shuffleTracking.enabled: "true"
       spark-conf.spark.driver.memory: "1g"
-      spark-conf.spark.executor.memory: "1g"
+      # as the Helm chart (helm/olake values.yaml): Full at SF 10 does not fit in 1g
+      spark-conf.spark.executor.memory: "4g"
+      # the default 0.10 (409m) gets 4g executors OOMKilled at SF 50; ExecutorMemoryUtil and the
+      # out-of-memory docs recommend 0.15 up to 6g
+      spark-conf.spark.executor.memoryOverheadFactor: "0.15"
       spark-conf.spark.executor.cores: "1"
       spark-conf.spark.executor.maxNumFailures: "2147483647"
       spark-conf.spark.executor.failuresValidityInterval: "10ms"
       spark-conf.spark.task.maxFailures: "4"
+      # Keeps the pods of ended executors, so the perf tool (tools/fusion-perf) can count the
+      # executors of a run after it ends, and stack.sh logs collects their logs.
+      spark-conf.spark.kubernetes.executor.deleteOnTermination: "false"
       spark-conf.spark.kubernetes.driver.secretKeyRef.AWS_ACCESS_KEY_ID: "fusion-s3-credentials:access-key-id"
       spark-conf.spark.kubernetes.driver.secretKeyRef.AWS_SECRET_ACCESS_KEY: "fusion-s3-credentials:secret-access-key"
       spark-conf.spark.kubernetes.executor.secretKeyRef.AWS_ACCESS_KEY_ID: "fusion-s3-credentials:access-key-id"

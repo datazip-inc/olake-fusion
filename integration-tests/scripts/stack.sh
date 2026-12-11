@@ -21,7 +21,16 @@
 # brings (a source Postgres for OLake, a Spark Connect query engine, a Hive Metastore).
 #
 #   stack.sh up            Render the config, start everything, wait until it is usable
+#   stack.sh up --core     Only Fusion, its Postgres and MinIO, and the Spark optimizer on Kind
+#                          (the performance test, tools/fusion-perf); no Hive catalog
+#   stack.sh up --core --spark-connect
+#                          The same plus the Spark Connect query engine, without the Hive
+#                          Metastore (the performance test's Q1); its driver memory is
+#                          $TEST_SPARK_CONNECT_MEMORY (default 1g)
 #   stack.sh down          Remove the containers, volumes, Kind cluster and network
+#   stack.sh down --keep-storage
+#                          The same, but keep the volumes, so MinIO's data (a perf dataset)
+#                          survives for the next `up`
 #   stack.sh logs [dir]    Collect container and Spark pod logs into dir (default: logs)
 #   stack.sh pull          Pull every third-party image the stack needs, skipping those present
 #   stack.sh save <file>   docker save those images into <file>, for CI to cache
@@ -90,8 +99,48 @@ config() {
 
 up() {
   set -e
+  local core=0 spark_connect=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --core) core=1 ;;
+      --spark-connect) spark_connect=1 ;;
+      *) echo "usage: $0 up [--core [--spark-connect]]" >&2; exit 2 ;;
+    esac
+  done
+  if [[ $spark_connect -eq 1 && $core -eq 0 ]]; then
+    echo "--spark-connect goes with --core: the full stack always starts Spark Connect" >&2
+    exit 2
+  fi
   config
   mkdir -p "$TEST_LOG_DIR/compaction"
+
+  if [[ $core -eq 1 ]]; then
+    # fusion pulls in postgres, minio (through mc), kind-setup and spark-copy; fusion-init normally
+    # also waits for the Hive Metastore, so it starts without its dependencies once the optimizer
+    # image is in Kind. source-postgres and hive-metastore never start, and spark-connect only
+    # with --spark-connect (idle while compactions run), so they take no CPU from the measured
+    # runs.
+    compose up -d fusion kind-load-image
+    local loaded
+    loaded="$(docker wait fusion-test-kind-load-image)"
+    if [[ "$loaded" != "0" ]]; then
+      compose logs kind-setup kind-load-image || true
+      echo "kind-load-image failed: exit $loaded" >&2
+      exit 1
+    fi
+    SKIP_HIVE_CATALOG=true compose up -d --no-deps fusion-init
+    if [[ $spark_connect -eq 1 ]]; then
+      # Its olake_hive catalog is loaded only when used, so it starts without the metastore.
+      compose build spark-connect
+      compose up -d --no-deps spark-connect
+    fi
+    wait_for_init
+    if [[ $spark_connect -eq 1 ]]; then
+      wait_for_spark_connect
+    fi
+    echo "Core stack is up."
+    return 0
+  fi
 
   # spark-connect and hive-metastore are the images compose builds itself (Spark with the Iceberg
   # runtime OLake writes with, and the Hive Metastore with its S3A jars). `up` builds an image
@@ -100,7 +149,26 @@ up() {
   # no-op otherwise).
   compose build spark-connect hive-metastore
   compose up -d
+  wait_for_init
+  wait_for_spark_connect
+  echo "Stack is up."
+}
 
+wait_for_spark_connect() {
+  echo "Waiting for Spark Connect on port $SPARK_CONNECT_PORT..."
+  for _ in $(seq 1 60); do
+    if (exec 3<>"/dev/tcp/127.0.0.1/$SPARK_CONNECT_PORT") 2>/dev/null; then
+      return 0
+    fi
+    sleep 2
+  done
+  compose logs spark-connect || true
+  echo "Spark Connect did not open port $SPARK_CONNECT_PORT." >&2
+  exit 1
+}
+
+# Waits until fusion-init has created the optimizer group, the optimizer and the catalogs.
+wait_for_init() {
   echo "Waiting for $INIT to finish..."
   local state="missing -1" ams
   for _ in $(seq 1 360); do
@@ -132,28 +200,23 @@ up() {
     echo "Timed out waiting for $INIT." >&2
     exit 1
   fi
-
-  echo "Waiting for Spark Connect on port $SPARK_CONNECT_PORT..."
-  for _ in $(seq 1 60); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$SPARK_CONNECT_PORT") 2>/dev/null; then
-      echo "Stack is up."
-      return 0
-    fi
-    sleep 2
-  done
-  compose logs spark-connect || true
-  echo "Spark Connect did not open port $SPARK_CONNECT_PORT." >&2
-  exit 1
 }
 
 # Removes everything, including the Kind cluster that kind-setup created through the host
 # Docker socket and so is not compose's to remove.
 down() {
-  compose down -v --remove-orphans
+  if [[ "${1:-}" == "--keep-storage" ]]; then
+    compose down --remove-orphans
+  else
+    compose down -v --remove-orphans
+  fi
   local nodes
   nodes="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$CLUSTER")"
   if [[ -n "$nodes" ]]; then
-    docker rm -f $nodes
+    # -v: each Kind node keeps its /var (containerd's images, several GB) in an anonymous volume,
+    # which would otherwise be left behind by every stack cycle. --keep-storage keeps compose's
+    # named volumes only; the cluster is created anew on every `up`.
+    docker rm -fv $nodes
   fi
   docker network rm "$NETWORK" 2>/dev/null || true
 }
@@ -180,10 +243,10 @@ logs() {
 }
 
 case "${1:-}" in
-  up) up ;;
-  down) down ;;
+  up) shift; up "$@" ;;
+  down) down "${2:-}" ;;
   logs) logs "${2:-}" ;;
   pull) pull ;;
   save) save "${2:-}" ;;
-  *) echo "usage: $0 up|down|logs [dir]|pull|save <file>" >&2; exit 2 ;;
+  *) echo "usage: $0 up [--core [--spark-connect]]|down [--keep-storage]|logs [dir]|pull|save <file>" >&2; exit 2 ;;
 esac
