@@ -101,6 +101,11 @@ public final class RegressionRun {
     QueryEngine.Result[] reference = new QueryEngine.Result[1];
     for (CompactionType type : settings.types()) {
       try {
+        if (!results.isEmpty()) {
+          // A run past its timeout still runs in Fusion; rolling back and setting the next cron
+          // before it ends would get the next type skipped and its commit on top of Sn.
+          fusion.awaitIdle(table);
+        }
         Snapshots.rollbackTo(table, sn);
         results.add(queried(table, type, fusion.compactOnce(table, type), reference));
       } catch (PerfException e) {

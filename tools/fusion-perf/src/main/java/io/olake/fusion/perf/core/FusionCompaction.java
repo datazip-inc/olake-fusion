@@ -297,6 +297,44 @@ public final class FusionCompaction {
   }
 
   /**
+   * Waits, up to the run timeout, until none of the table's Fusion runs is still running. A run
+   * that outlives its type's timeout keeps running in Fusion: the next type's cron would be skipped
+   * while it runs, and its commit would land after the table was rolled back. Call it only once
+   * Fusion lists the table, that is after a type has run on it.
+   *
+   * @throws PerfException when a run is still running, or Fusion cannot be read, at the deadline
+   */
+  public void awaitIdle(Table table) {
+    TableIdentifier id = fusionIdentifier(table);
+    Instant deadline = Instant.now().plus(runTimeout);
+    boolean logged = false;
+    while (true) {
+      String problem;
+      try {
+        List<String> running =
+            fusion.optimizingProcesses(catalog, id).stream()
+                .filter(process -> !process.isFinal())
+                .map(process -> process.type() + " " + process.processId())
+                .collect(Collectors.toList());
+        if (running.isEmpty()) {
+          return;
+        }
+        problem = "Fusion run " + String.join(", ", running) + " still running";
+        if (!logged) {
+          LOG.info("{}: {}; waiting for it to end", table.name(), problem);
+          logged = true;
+        }
+      } catch (PerfException e) {
+        problem = "Fusion not readable: " + e.getMessage();
+      }
+      if (!Instant.now().isBefore(deadline)) {
+        throw new PerfException(problem + " after " + describe(runTimeout));
+      }
+      sleep();
+    }
+  }
+
+  /**
    * The table's processes once Fusion lists them, or empty at the deadline. Fusion discovers a new
    * table only at its next table sync, and answers with an error until then.
    */

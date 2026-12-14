@@ -61,11 +61,11 @@ containers:
       spark-conf.spark.shuffle.service.enabled: "false"
       spark-conf.spark.dynamicAllocation.shuffleTracking.enabled: "true"
       spark-conf.spark.driver.memory: "1g"
-      # the performance dataset (SF 100, 12M equality-delete keys) needs up to 7.24g per task
-      # (CombinedDeleteFilter's estimate)
-      spark-conf.spark.executor.memory: "8g"
-      # the default 0.10 got 4g executors OOMKilled at SF 50; kept at 0.15 (1228m) for 8g, above
-      # ExecutorMemoryUtil's 0.10 recommendation for executors over 6g
+      # as the Helm chart (helm/olake values.yaml): Full at SF 10 does not fit in 1g. 8g made the
+      # performance test's tasks no faster than 4g; 4g leaves room for 4 executors on 32 GB
+      spark-conf.spark.executor.memory: "4g"
+      # the default 0.10 (409m) gets 4g executors OOMKilled at SF 50; ExecutorMemoryUtil and the
+      # out-of-memory docs recommend 0.15 up to 6g
       spark-conf.spark.executor.memoryOverheadFactor: "0.15"
       spark-conf.spark.executor.cores: "1"
       spark-conf.spark.executor.maxNumFailures: "2147483647"
