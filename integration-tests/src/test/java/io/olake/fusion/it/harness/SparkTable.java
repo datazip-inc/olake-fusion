@@ -24,14 +24,17 @@ import io.olake.fusion.it.Contract.Names;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * One table, read through the user's query engine (Spark SQL over Spark Connect). Tables and
- * namespaces are created and written by OLake, never here: Spark only reads rows and the engine's
- * own metadata tables.
+ * namespaces are created and written by OLake. Spark reads rows and the engine's own metadata
+ * tables; its only writes are a rollback and global equality deletes, which OLake never writes.
  */
 public final class SparkTable {
   /** Iceberg's {@code content} values in the {@code files} metadata table. */
@@ -51,11 +54,13 @@ public final class SparkTable {
     private final String path;
     private final int content;
     private final long size;
+    private final String partition;
 
-    FileInfo(String path, int content, long size) {
+    FileInfo(String path, int content, long size, String partition) {
       this.path = path;
       this.content = content;
       this.size = size;
+      this.partition = partition;
     }
 
     public String path() {
@@ -70,17 +75,43 @@ public final class SparkTable {
       return size;
     }
 
+    /**
+     * The file's partition as JSON, null fields left out: {@code {}} for a file of no partition (a
+     * global delete), null when the table is not partitioned.
+     */
+    public String partition() {
+      return partition;
+    }
+
     @Override
     public String toString() {
-      return "FileInfo[path=" + path + ", content=" + content + ", size=" + size + "]";
+      return "FileInfo[path="
+          + path
+          + ", content="
+          + content
+          + ", size="
+          + size
+          + ", partition="
+          + partition
+          + "]";
     }
   }
+
+  /** Script in the Spark Connect image that commits a global equality delete. */
+  private static final String GLOBAL_EQ_DELETES_SCRIPT =
+      "/opt/spark/scripts/global-eq-deletes.scala";
+
+  private static final Duration SCRIPT_TIMEOUT = Duration.ofMinutes(3);
 
   private static SparkSession session;
 
   private final String catalog;
   private final String namespace;
   private final String name;
+  /**
+   * Whether the table is partitioned, so its {@code files} metadata table has a partition column.
+   */
+  private final boolean partitioned;
 
   /** A table of {@link Names#CATALOG}. */
   public SparkTable(String namespace, String name) {
@@ -88,9 +119,14 @@ public final class SparkTable {
   }
 
   public SparkTable(String catalog, String namespace, String name) {
+    this(catalog, namespace, name, false);
+  }
+
+  public SparkTable(String catalog, String namespace, String name, boolean partitioned) {
     this.catalog = catalog;
     this.namespace = namespace;
     this.name = name;
+    this.partitioned = partitioned;
   }
 
   public String namespace() {
@@ -133,9 +169,15 @@ public final class SparkTable {
   /** Live data and delete files of the current snapshot. */
   public List<FileInfo> files() {
     List<FileInfo> files = new ArrayList<>();
+    String partition = partitioned ? "to_json(partition)" : "CAST(NULL AS STRING)";
     for (Row row :
-        sql("SELECT file_path, content, file_size_in_bytes FROM " + ident() + ".files")) {
-      files.add(new FileInfo(row.getString(0), row.getInt(1), row.getLong(2)));
+        sql(
+            "SELECT file_path, content, file_size_in_bytes, "
+                + partition
+                + " FROM "
+                + ident()
+                + ".files")) {
+      files.add(new FileInfo(row.getString(0), row.getInt(1), row.getLong(2), row.getString(3)));
     }
     return files;
   }
@@ -168,5 +210,29 @@ public final class SparkTable {
             + "', snapshot_id => "
             + snapshotId
             + ")");
+  }
+
+  /**
+   * Deletes the rows of {@code ids} with one global equality delete: an equality delete on {@code
+   * id} under an unpartitioned spec, which applies to every partition. Iceberg tables get these
+   * after partition evolution; OLake never writes them. The table must be partitioned by {@code
+   * identity(region)} alone, and keeps that partitioning afterwards.
+   */
+  public void addGlobalEqualityDeletes(Collection<Long> ids) {
+    Docker.run(
+        SCRIPT_TIMEOUT,
+        "exec",
+        Env.SPARK_CONNECT_CONTAINER,
+        "/opt/spark/bin/spark-shell",
+        "--master",
+        "local[1]",
+        "--conf",
+        "spark.ui.enabled=false",
+        "--conf",
+        "spark.it.table=" + catalog + "." + namespace + "." + name,
+        "--conf",
+        "spark.it.ids=" + ids.stream().map(String::valueOf).collect(Collectors.joining(",")),
+        "-i",
+        GLOBAL_EQ_DELETES_SCRIPT);
   }
 }

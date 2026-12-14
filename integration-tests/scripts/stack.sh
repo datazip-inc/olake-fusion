@@ -27,6 +27,14 @@
 #   stack.sh save <file>   docker save those images into <file>, for CI to cache
 #
 # Expects fusion:test and fusion-spark:test to exist (scripts/build.sh images).
+#
+# STACK selects how Fusion and its optimizer are deployed; everything else is the same compose
+# services in both:
+#   docker (default)  Fusion as a compose container, as in OLake-UI's docker-compose; the optimizer
+#                     is the Deployment of docker/spark-optimizer.yaml.
+#   helm              Fusion and the optimizer rendered from the pinned OLake-Helm chart
+#                     (HELM_CHART_VERSION) into the Kind cluster, namespace fusion; only the chart's
+#                     Fusion templates, with docker/helm/values.it.yaml.
 
 set -uo pipefail
 
@@ -38,12 +46,44 @@ NETWORK=fusion-test-net
 INIT=fusion-test-init
 AMS=fusion-test-ams
 YQ_IMAGE="${YQ_IMAGE:-mikefarah/yq:4}"
+HELM_IMAGE="${HELM_IMAGE:-alpine/helm:3.22.2}"
+MC_IMAGE="${MC_IMAGE:-olakego/mc:RELEASE.2025-04-03T17-07-56Z}"
+CURL_IMAGE="${CURL_IMAGE:-curlimages/curl:8.10.1}"
+STACK="${STACK:-docker}"
+HELM_CHART_REPO="${HELM_CHART_REPO:-https://datazip-inc.github.io/olake-helm}"
+HELM_CHART_VERSION="${HELM_CHART_VERSION:-0.0.38}"
+# The release name: the chart's resources are olake-fusion, olake-fusion-optimizer, ...
+HELM_RELEASE=olake
+HELM_NAMESPACE=fusion
+# The chart's Fusion templates. Rendering only these leaves out OLake-UI, its worker, Temporal and
+# their post-install hook, none of which Fusion needs.
+HELM_TEMPLATES=(
+  templates/external-postgresql-secret.yaml
+  templates/fusion/configmap.yaml
+  templates/fusion/deployment.yaml
+  templates/fusion/optimizer-configmap.yaml
+  templates/fusion/optimizer.yaml
+  templates/fusion/rbac.yaml
+  templates/fusion/secret.yaml
+  templates/fusion/service.yaml
+  templates/fusion/serviceaccount.yaml
+)
 IMAGE_LIST="${IMAGE_LIST:-$TESTS_DIR/docker/images.txt}"
 
 export TEST_LOG_DIR="${TEST_LOG_DIR:-/tmp/fusion-test-logs}"
 SPARK_CONNECT_PORT="${TEST_SPARK_CONNECT_PORT:-15002}"
 
 compose() { docker compose -f "$COMPOSE_FILE" "$@"; }
+
+kubectl() {
+  docker exec -i "$CLUSTER-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"
+}
+
+case "$STACK" in
+  docker) export COMPOSE_PROFILES=docker ;;
+  helm) export KIND_CONFIG=./helm/kind-config.yaml ;;
+  *) echo "STACK must be docker or helm, got: $STACK" >&2; exit 2 ;;
+esac
 
 # The third-party images of docker/images.txt, comments and blank lines dropped.
 listed_images() { grep -vE '^[[:space:]]*(#|$)' "$IMAGE_LIST"; }
@@ -89,6 +129,13 @@ config() {
 }
 
 up() {
+  case "$STACK" in
+    docker) up_docker ;;
+    helm) up_helm ;;
+  esac
+}
+
+up_docker() {
   set -e
   config
   mkdir -p "$TEST_LOG_DIR/compaction"
@@ -133,6 +180,10 @@ up() {
     exit 1
   fi
 
+  wait_spark_connect
+}
+
+wait_spark_connect() {
   echo "Waiting for Spark Connect on port $SPARK_CONNECT_PORT..."
   for _ in $(seq 1 60); do
     if (exec 3<>"/dev/tcp/127.0.0.1/$SPARK_CONNECT_PORT") 2>/dev/null; then
@@ -146,10 +197,105 @@ up() {
   exit 1
 }
 
+# Waits until the one-shot compose service $1 has exited 0.
+wait_done() {
+  local service="$1" state="missing -1"
+  echo "Waiting for $service..."
+  for _ in $(seq 1 360); do
+    state="$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "fusion-test-$service" 2>/dev/null || echo 'missing -1')"
+    case "$state" in
+      "exited 0") return 0 ;;
+      exited*)
+        compose logs "$service" || true
+        echo "$service failed: $state" >&2
+        exit 1
+        ;;
+    esac
+    sleep 5
+  done
+  compose logs "$service" || true
+  echo "Timed out waiting for $service." >&2
+  exit 1
+}
+
+# The Helm stack: the compose services without Fusion, then Fusion and its optimizer from the
+# chart, then the same bootstrap.sh as the Docker stack.
+up_helm() {
+  set -e
+  mkdir -p "$TEST_LOG_DIR/compaction" "$TESTS_DIR/build"
+  compose build spark-connect hive-metastore
+  compose up -d
+  wait_done kind-setup
+  wait_done mc
+
+  # The chart creates Fusion's database only for its own Postgres.
+  echo "Creating the fusion database..."
+  for _ in $(seq 1 60); do
+    docker exec fusion-test-postgres pg_isready -U iceberg -d iceberg >/dev/null 2>&1 && break
+    sleep 2
+  done
+  if ! docker exec fusion-test-postgres psql -U iceberg -d iceberg -tAc \
+    "SELECT 1 FROM pg_database WHERE datname = 'fusion'" | grep -q 1; then
+    docker exec fusion-test-postgres createdb -U iceberg fusion
+  fi
+
+  # The images under test, under the repository names the values give the chart.
+  local image node
+  for image in fusion fusion-spark; do
+    docker tag "$image:test" "olakego/$image:it-test"
+    for node in $(docker ps --filter "label=io.x-k8s.kind.cluster=$CLUSTER" --format '{{.Names}}'); do
+      echo "Importing olakego/$image:it-test into $node"
+      docker save "olakego/$image:it-test" | docker exec -i "$node" ctr --namespace=k8s.io images import -
+    done
+  done
+
+  helm_render > "$TESTS_DIR/build/fusion-helm.yaml"
+  echo "Rendered $TESTS_DIR/build/fusion-helm.yaml"
+  kubectl create namespace "$HELM_NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+  kubectl -n "$HELM_NAMESPACE" create secret generic fusion-it-s3 \
+    --from-literal=OLAKE_S3_ACCESS_KEY_ID=admin --from-literal=OLAKE_S3_SECRET_ACCESS_KEY=password \
+    --dry-run=client -o yaml | kubectl apply -f -
+  kubectl -n "$HELM_NAMESPACE" apply -f - < "$TESTS_DIR/build/fusion-helm.yaml"
+  kubectl apply -f - < "$TESTS_DIR/docker/helm/fusion-nodeport.yaml"
+  local deployment
+  for deployment in "$HELM_RELEASE-fusion" "$HELM_RELEASE-fusion-optimizer"; do
+    if ! kubectl -n "$HELM_NAMESPACE" rollout status "deployment/$deployment" --timeout=600s; then
+      kubectl -n "$HELM_NAMESPACE" get pods -o wide || true
+      kubectl -n "$HELM_NAMESPACE" describe pods || true
+      kubectl -n "$HELM_NAMESPACE" logs "deployment/$deployment" --all-containers --tail=200 || true
+      echo "$deployment did not become ready." >&2
+      exit 1
+    fi
+  done
+
+  # Catalogs, as on the Docker stack. The node port is reachable on the compose network through
+  # the Kind node, which kind-setup attached to it.
+  echo "Bootstrapping Fusion..."
+  docker run --rm --network "$NETWORK" \
+    -e API="http://$CLUSTER-control-plane:31630/api/ams/v1" \
+    -v "$TESTS_DIR/docker/bootstrap.sh:/bootstrap.sh:ro" \
+    --entrypoint /bin/sh "$CURL_IMAGE" /bootstrap.sh
+
+  wait_spark_connect
+}
+
+# Renders the chart's Fusion templates with docker/helm/values.it.yaml. helm runs in a container,
+# so no local install is needed; the chart is fetched from its repository at the pinned version.
+helm_render() {
+  local args=(template "$HELM_RELEASE" olake --repo "$HELM_CHART_REPO" --version "$HELM_CHART_VERSION"
+    --namespace "$HELM_NAMESPACE" -f /values/values.it.yaml)
+  local template
+  for template in "${HELM_TEMPLATES[@]}"; do
+    args+=(--show-only "$template")
+  done
+  docker run --rm -v "$TESTS_DIR/docker/helm:/values:ro" "$HELM_IMAGE" "${args[@]}"
+}
+
 # Removes everything, including the Kind cluster that kind-setup created through the host
 # Docker socket and so is not compose's to remove.
 down() {
-  compose down -v --remove-orphans
+  # Every profile, so a switch of STACK between runs still removes the other stack's containers.
+  compose --profile docker down -v --remove-orphans
   local nodes
   nodes="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$CLUSTER")"
   if [[ -n "$nodes" ]]; then
@@ -162,12 +308,16 @@ logs() {
   local out="${1:-logs}"
   mkdir -p "$out/pods"
   compose logs --no-color > "$out/compose.log" 2>&1
-  local kubectl=(docker exec "$CLUSTER-control-plane" kubectl
-    --kubeconfig /etc/kubernetes/admin.conf -n spark)
-  "${kubectl[@]}" get pods -o wide > "$out/pods/pods.txt" 2>&1
-  for pod in $("${kubectl[@]}" get pods -o name 2>/dev/null); do
-    "${kubectl[@]}" logs "${pod#pod/}" --all-containers > "$out/pods/${pod#pod/}.log" 2>&1
+  local namespace=spark
+  [[ "$STACK" == helm ]] && namespace="$HELM_NAMESPACE"
+  kubectl -n "$namespace" get pods -o wide > "$out/pods/pods.txt" 2>&1
+  for pod in $(kubectl -n "$namespace" get pods -o name 2>/dev/null); do
+    kubectl -n "$namespace" logs "${pod#pod/}" --all-containers > "$out/pods/${pod#pod/}.log" 2>&1
   done
+  if [[ "$STACK" == helm ]]; then
+    logs_helm "$out"
+    return 0
+  fi
   if [[ -d "$TEST_LOG_DIR" ]]; then
     cp -r "$TEST_LOG_DIR" "$out/optimization-logs" 2>/dev/null
   fi
@@ -177,6 +327,25 @@ logs() {
   docker cp fusion-test-ams:/usr/local/fusion/logs "$out/ams" >/dev/null 2>&1 || true
   docker cp fusion-test-hive-metastore:/tmp/hive "$out/hive-metastore" >/dev/null 2>&1 || true
   return 0
+}
+
+# Fusion's own logs on the Helm stack: its log files and the run logs it still stages in the pod,
+# and the run logs it uploaded to MinIO (S3 mode).
+logs_helm() {
+  local out="$1" pod
+  pod="$(kubectl -n "$HELM_NAMESPACE" get pods -l "app.kubernetes.io/component=fusion" -o name 2>/dev/null | head -1)"
+  if [[ -n "$pod" ]]; then
+    mkdir -p "$out/ams" "$out/optimization-logs"
+    kubectl -n "$HELM_NAMESPACE" exec "${pod#pod/}" -- tar -C /usr/local/fusion/logs -cf - . 2>/dev/null \
+      | tar -C "$out/ams" -xf - 2>/dev/null || true
+    kubectl -n "$HELM_NAMESPACE" exec "${pod#pod/}" -- tar -C /data/fusion-logs -cf - . 2>/dev/null \
+      | tar -C "$out/optimization-logs" -xf - 2>/dev/null || true
+  fi
+  mkdir -p "$out/s3-logs"
+  docker run --rm --network "$NETWORK" -v "$(cd "$out" && pwd)/s3-logs:/out" --entrypoint /bin/sh "$MC_IMAGE" -c \
+    'mc alias set minio http://minio:9000 admin password >/dev/null && mc mirror --quiet minio/warehouse/fusion-it /out' \
+    >/dev/null 2>&1 || true
+  docker cp fusion-test-hive-metastore:/tmp/hive "$out/hive-metastore" >/dev/null 2>&1 || true
 }
 
 case "${1:-}" in

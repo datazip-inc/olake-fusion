@@ -17,11 +17,11 @@
 #
 # Modified by Datazip Inc. in 2026
 
-# Serial bootstrap, once per stack: optimizer group, optimizer, catalogs. All through the
-# public REST API, exactly as a user sets Fusion up. Run by the fusion-init service.
+# Serial bootstrap, once per stack: catalogs, through the public REST API, exactly as a user sets
+# Fusion up. Run by the fusion-init service. The optimizer group comes from Fusion's config
+# (ams.optimizer.bootstrap.group-name) and the optimizer from docker/spark-optimizer.yaml.
 #
 #   API                    REST base URL, e.g. http://fusion:1630/api/ams/v1
-#   OPTIMIZER_PARALLELISM  optimizer parallelism to scale out
 
 set -e
 H='X-Request-Source: Web'
@@ -35,16 +35,6 @@ done
 
 curl -sf -c /tmp/c -X POST "$API/login" -H "$H" -H 'Content-Type: application/json' \
   -d '{"user":"admin","password":"password"}'
-echo
-
-echo "Creating optimizer group spark-container"
-curl -sf -b /tmp/c -X POST "$API/optimize/resourceGroups" -H "$H" -H 'Content-Type: application/json' \
-  -d '{"name":"spark-container","container":"sparkContainer","properties":{}}'
-echo
-
-echo "Scaling out Spark optimizer, parallelism=$OPTIMIZER_PARALLELISM"
-curl -sf -b /tmp/c -X POST "$API/optimize/optimizerGroups/spark-container/optimizers" -H "$H" \
-  -H 'Content-Type: application/json' -d "{\"parallelism\":$OPTIMIZER_PARALLELISM}"
 echo
 
 echo "Creating catalog olake_iceberg"
