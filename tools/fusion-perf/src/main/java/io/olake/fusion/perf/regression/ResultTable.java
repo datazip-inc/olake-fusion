@@ -33,13 +33,12 @@ import java.util.function.Function;
 /**
  * The results as two tables: the runs (verdict, duration, Q1 latency, executors) and their
  * resources (CPU and memory). Per type, the baseline row (each column the median of the baseline's
- * runs that measured it) sits above the current run's row; the runs table starts with Q1 at Sn,
- * before any compaction. Types use OLake-UI's names (Lite, Medium, Full). A cell is "-" when the
- * value was not measured. Rendered as Markdown for the job summary and as plain text for the log.
+ * runs that measured it) sits above the current run's row. Types use OLake-UI's names (Lite,
+ * Medium, Full). A cell is "-" when the value was not measured. Rendered as Markdown for the job
+ * summary and as plain text for the log.
  */
 final class ResultTable {
   private static final String NONE = "-";
-  private static final String SN = "Sn (no compaction)";
   private static final List<String> RUNS_HEADER =
       List.of(
           "Run type",
@@ -76,28 +75,6 @@ final class ResultTable {
     List<List<String>> resources = new ArrayList<>();
     if (results == null || results.types().isEmpty()) {
       return new ResultTable(runs, resources);
-    }
-    if (results.snQueryMs() != null || baseline.snQueryRuns() > 0) {
-      if (baseline.snQueryRuns() > 0) {
-        runs.add(
-            List.of(
-                SN,
-                baselineLabel(baseline.snQueryRuns()),
-                "",
-                NONE,
-                seconds(baseline.snQueryMedian().orElse(null)),
-                NONE,
-                NONE));
-      }
-      runs.add(
-          List.of(
-              SN,
-              "current",
-              "",
-              NONE,
-              seconds(results.snQueryMs() == null ? null : results.snQueryMs().doubleValue()),
-              NONE,
-              NONE));
     }
     for (CompactionResult result : results.types()) {
       CompactionType type = result.type();

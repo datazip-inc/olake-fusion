@@ -41,9 +41,9 @@ import java.util.Optional;
 import java.util.function.Function;
 
 /**
- * Durations, resources and Q1 latencies of the last passing runs per type, and Q1's latency at Sn
- * of the same runs. Stored as one JSON file; CI keeps it as a GitHub artifact per branch. To start
- * a branch's baseline again, delete its artifact.
+ * Durations, resources and Q1 latencies of the last passing runs per type. Stored as one JSON file;
+ * CI keeps it as a GitHub artifact per branch. To start a branch's baseline again, delete its
+ * artifact.
  */
 public final class Baseline {
   private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -89,18 +89,16 @@ public final class Baseline {
   }
 
   private final Map<CompactionType, List<Entry>> history;
-  private final List<Long> snQueryMs;
 
-  private Baseline(Map<CompactionType, List<Entry>> history, List<Long> snQueryMs) {
+  private Baseline(Map<CompactionType, List<Entry>> history) {
     Map<CompactionType, List<Entry>> copy = new EnumMap<>(CompactionType.class);
     history.forEach((type, entries) -> copy.put(type, List.copyOf(entries)));
     this.history = Collections.unmodifiableMap(copy);
-    this.snQueryMs = List.copyOf(snQueryMs);
   }
 
   /** An empty baseline: every type is a first run. */
   public static Baseline empty() {
-    return new Baseline(Map.of(), List.of());
+    return new Baseline(Map.of());
   }
 
   /**
@@ -132,9 +130,7 @@ public final class Baseline {
                 }
                 history.put(CompactionType.parse(field.getKey()), entries);
               });
-      List<Long> snQueryMs = new ArrayList<>();
-      root.path("snQueryMs").forEach(value -> snQueryMs.add(value.asLong()));
-      return Optional.of(new Baseline(history, snQueryMs));
+      return Optional.of(new Baseline(history));
     } catch (IOException | RuntimeException e) {
       throw new PerfException("Failed to read baseline " + file + ": " + e.getMessage(), e);
     }
@@ -162,18 +158,6 @@ public final class Baseline {
         values.add((double) entry.queryMs());
       }
     }
-    return median(values);
-  }
-
-  /** How many passing runs timed Q1 at Sn. */
-  public int snQueryRuns() {
-    return snQueryMs.size();
-  }
-
-  /** The median Q1 latency at Sn of the passing runs, or empty when none ran it. */
-  public Optional<Double> snQueryMedian() {
-    List<Double> values = new ArrayList<>();
-    snQueryMs.forEach(value -> values.add((double) value));
     return median(values);
   }
 
@@ -206,12 +190,8 @@ public final class Baseline {
             : (sorted.get(middle - 1) + sorted.get(middle)) / 2.0);
   }
 
-  /**
-   * This baseline with one passing run added per type, and its Q1 latency at Sn (null: not run),
-   * keeping the newest {@code keep} runs.
-   */
-  public Baseline withRun(
-      List<CompactionResult> results, Long snQuery, String commit, String date, int keep) {
+  /** This baseline with one passing run added per type, keeping the newest {@code keep} runs. */
+  public Baseline withRun(List<CompactionResult> results, String commit, String date, int keep) {
     Map<CompactionType, List<Entry>> updated = new EnumMap<>(CompactionType.class);
     history.forEach((type, entries) -> updated.put(type, new ArrayList<>(entries)));
     for (CompactionResult result : results) {
@@ -222,14 +202,7 @@ public final class Baseline {
         entries.remove(0);
       }
     }
-    List<Long> sn = new ArrayList<>(snQueryMs);
-    if (snQuery != null) {
-      sn.add(snQuery);
-      while (sn.size() > keep) {
-        sn.remove(0);
-      }
-    }
-    return new Baseline(updated, sn);
+    return new Baseline(updated);
   }
 
   /** Writes the resources as baseline.json and results.json store them. */
@@ -305,8 +278,6 @@ public final class Baseline {
             }
           }
         });
-    ArrayNode sn = root.putArray("snQueryMs");
-    snQueryMs.forEach(sn::add);
     try {
       Files.createDirectories(file.toAbsolutePath().getParent());
       Files.writeString(file, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root));

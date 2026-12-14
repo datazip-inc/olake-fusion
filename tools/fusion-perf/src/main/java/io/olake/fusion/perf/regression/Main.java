@@ -65,21 +65,21 @@ import java.util.stream.Stream;
  * <p>The report (see {@link Report}) follows the integration tests' layout: a header with the
  * counts and the wall time, then two tables (see {@link ResultTable}), per type (Lite, Medium,
  * Full) the baseline's medians above the current run. Runs: the verdict, the duration, TPC-H Q1's
- * latency after the run (with {@code query.spark-connect-url}; the table starts with Q1 at Sn,
- * before any compaction), the executors that ran during the run and the OOM-killed ones. Resources
- * (with {@code k8s.kubectl}): the executors' core-seconds (requested cores times their running time
- * inside the run), the driver's CPU-seconds, and the peak and average memory working set of the
- * driver, of the executors and of both together, sampled every 5 s from the kubelet's cAdvisor
- * metrics. Latencies and resources are for information; they never change the exit code, and a
- * value that cannot be read is "-". Every error follows the tables with its run's executor pods and
- * logs; each run's optimizer logs are copied to {@code logs/runs/<type>/} of the results directory.
+ * latency after the run (with {@code query.spark-connect-url}; Q1 is not run at Sn), the executors
+ * that ran during the run and the OOM-killed ones. Resources (with {@code k8s.kubectl}): the
+ * executors' core-seconds (requested cores times their running time inside the run), the driver's
+ * CPU-seconds, and the peak and average memory working set of the driver, of the executors and of
+ * both together, sampled every 5 s from the kubelet's cAdvisor metrics. Latencies and resources are
+ * for information; they never change the exit code, and a value that cannot be read is "-". Every
+ * error follows the tables with its run's executor pods and logs; each run's optimizer logs are
+ * copied to {@code logs/runs/<type>/} of the results directory.
  *
  * <p>Exit codes: 0 pass, 1 regression, 2 error (no verdict). One verdict per type (see {@link
  * Verdict}): {@code PASS}, {@code IMPROVED} and {@code FIRST RUN} give 0, {@code FAIL} (slower than
  * the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR <type>} (the
  * Fusion run failed, was skipped, timed out, committed nothing or more than once, or Q1 after it
- * failed or returned another result than at Sn) or {@code ERROR setup} (settings, stack, baseline
- * file, Q1 at Sn failed, or "integrity of setup failed" when the Sn metadata file is missing, Sn is
+ * failed or returned another result than after the first type) or {@code ERROR setup} (settings,
+ * stack, baseline file, or "integrity of setup failed" when the Sn metadata file is missing, Sn is
  * not its current snapshot, or a file Sn references is missing) gives 2. On 1 or 2 no baseline is
  * written. Runners are noisy and each type runs once: re-run a {@code FAIL} once before looking for
  * a cause.
@@ -210,9 +210,6 @@ public final class Main {
             StandardOpenOption.APPEND);
       }
       ObjectNode root = MAPPER.createObjectNode().put("exitCode", exitCode);
-      if (results != null && results.snQueryMs() != null) {
-        root.put("snQueryMs", results.snQueryMs());
-      }
       ArrayNode runs = root.putArray("runs");
       for (CompactionResult result : types) {
         ObjectNode run =

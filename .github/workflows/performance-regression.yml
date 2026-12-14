@@ -20,7 +20,7 @@
 # integration-test stack (core services and the Spark Connect query engine), register a table on
 # the pre-built TPC-H dataset in S3, run Lite (Minor), Medium (Major) and Full once each from its
 # Sn, and compare each run's duration with the median of the last passing runs of the same branch.
-# TPC-H Q1 is timed at Sn and after each run, and must return the same result every time. A red run is a signal; it
+# TPC-H Q1 is timed after each run (not at Sn), and must return the same result every time. A red run is a signal; it
 # blocks no PR and no release.
 #   exit 0 pass, 1 regression, 2 error (no verdict)
 # A push to staging or master compares with, and on a pass updates, that branch's baseline
