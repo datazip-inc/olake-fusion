@@ -39,10 +39,8 @@ import org.junit.jupiter.api.BeforeAll;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -281,14 +279,8 @@ abstract class ItBase {
 
   /**
    * What a user does to compact: sets the crons of {@code types} to every minute, waits for the
-   * first new process, sets every cron back to Never, and waits for that process to finish. A
-   * SKIPPED process does no work, so the crons are set again until a process does. Returns that
-   * process once Spark sees Fusion's newest snapshot.
-   *
-   * <p>The crons go back to Never as soon as the process is scheduled, not after it finishes. A
-   * fired cron stays fired for the rest of its minute, and the process's own commit changes the
-   * table's snapshot. A table refresh between the end of the process and the reset would therefore
-   * schedule a second process of the same type, which can leave nothing for the next test step.
+   * first process that did work and finished, sets every cron back to Never. Returns that process
+   * once Spark sees Fusion's newest snapshot.
    */
   static Fusion.Process optimize(TestTable t, String... types) {
     return optimize(t, null, types);
@@ -304,13 +296,13 @@ abstract class ItBase {
 
   private static Fusion.Process optimize(TestTable t, String onlyType, String... types) {
     Set<String> known = fusion.processIds(t.namespace(), t.name());
-    Instant deadline = Instant.now().plus(PROCESS_TIMEOUT);
-    Set<String> skipped = new HashSet<>(known);
+    setCrons(t, types);
     Fusion.Process run;
-    do {
-      run = cronFiresOnce(t, skipped, Duration.between(Instant.now(), deadline), types);
-      skipped.add(run.id());
-    } while (!run.ran());
+    try {
+      run = fusion.awaitFinishedRun(t.namespace(), t.name(), known, PROCESS_TIMEOUT);
+    } finally {
+      setCrons(t);
+    }
     Report.process(run);
     if (onlyType != null) {
       List<Fusion.Process> all = fusion.newProcesses(t.namespace(), t.name(), known);
@@ -330,38 +322,21 @@ abstract class ItBase {
   }
 
   /**
-   * Sets the cron of {@code type} to every minute, waits for the first new process, sets every cron
-   * back to Never, and returns that process once it reaches any terminal status (including
-   * SKIPPED). The crons go back to Never before the process finishes, as in {@link #optimize}.
+   * Sets the cron of {@code type} to every minute, waits for the first new process to reach any
+   * terminal status (including SKIPPED), sets every cron back to Never and returns that process.
    */
   static Fusion.Process cronFiresOnce(TestTable t, String type) {
     Set<String> known = fusion.processIds(t.namespace(), t.name());
-    Fusion.Process run = cronFiresOnce(t, known, PROCESS_TIMEOUT, type);
-    Report.process(run);
-    return run;
-  }
-
-  /**
-   * Sets the crons of {@code types} to every minute, waits for the first process not in {@code
-   * known}, sets every cron back to Never, and returns that process once it is terminal. Whether it
-   * does work is known only then: a scheduled process is SKIPPED when the planner finds nothing.
-   */
-  private static Fusion.Process cronFiresOnce(
-      TestTable t, Set<String> known, Duration timeout, String... types) {
-    Instant deadline = Instant.now().plus(timeout);
-    setCrons(t, types);
-    String id;
+    setCrons(t, type);
     try {
-      id = fusion.awaitProcess(t.namespace(), t.name(), known, timeout, p -> true).id();
+      Fusion.Process run =
+          fusion.awaitProcess(
+              t.namespace(), t.name(), known, PROCESS_TIMEOUT, Fusion.Process::terminal);
+      Report.process(run);
+      return run;
     } finally {
       setCrons(t);
     }
-    return fusion.awaitProcess(
-        t.namespace(),
-        t.name(),
-        known,
-        Duration.between(Instant.now(), deadline),
-        p -> p.id().equals(id) && p.terminal());
   }
 
   /**
