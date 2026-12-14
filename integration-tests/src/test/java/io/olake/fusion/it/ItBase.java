@@ -279,8 +279,13 @@ abstract class ItBase {
 
   /**
    * What a user does to compact: sets the crons of {@code types} to every minute, waits for the
-   * first process that did work and finished, sets every cron back to Never. Returns that process
-   * once Spark sees Fusion's newest snapshot.
+   * first process that does work, sets every cron back to Never, and waits for that process to
+   * finish. Returns that process once Spark sees Fusion's newest snapshot.
+   *
+   * <p>The crons go back to Never as soon as the process is scheduled, not after it finishes. A
+   * fired cron stays fired for the rest of its minute, and the process's own commit changes the
+   * table's snapshot. A table refresh between the end of the process and the reset would therefore
+   * schedule a second process of the same type, which can leave nothing for the next test step.
    */
   static Fusion.Process optimize(TestTable t, String... types) {
     return optimize(t, null, types);
@@ -297,12 +302,22 @@ abstract class ItBase {
   private static Fusion.Process optimize(TestTable t, String onlyType, String... types) {
     Set<String> known = fusion.processIds(t.namespace(), t.name());
     setCrons(t, types);
-    Fusion.Process run;
+    String id;
     try {
-      run = fusion.awaitFinishedRun(t.namespace(), t.name(), known, PROCESS_TIMEOUT);
+      id =
+          fusion
+              .awaitProcess(t.namespace(), t.name(), known, PROCESS_TIMEOUT, Fusion.Process::ran)
+              .id();
     } finally {
       setCrons(t);
     }
+    Fusion.Process run =
+        fusion.awaitProcess(
+            t.namespace(),
+            t.name(),
+            known,
+            PROCESS_TIMEOUT,
+            p -> p.id().equals(id) && p.terminal());
     Report.process(run);
     if (onlyType != null) {
       List<Fusion.Process> all = fusion.newProcesses(t.namespace(), t.name(), known);
@@ -322,21 +337,28 @@ abstract class ItBase {
   }
 
   /**
-   * Sets the cron of {@code type} to every minute, waits for the first new process to reach any
-   * terminal status (including SKIPPED), sets every cron back to Never and returns that process.
+   * Sets the cron of {@code type} to every minute, waits for the first new process, sets every cron
+   * back to Never, and returns that process once it reaches any terminal status (including
+   * SKIPPED). The crons go back to Never before the process finishes, as in {@link #optimize}.
    */
   static Fusion.Process cronFiresOnce(TestTable t, String type) {
     Set<String> known = fusion.processIds(t.namespace(), t.name());
     setCrons(t, type);
+    String id;
     try {
-      Fusion.Process run =
-          fusion.awaitProcess(
-              t.namespace(), t.name(), known, PROCESS_TIMEOUT, Fusion.Process::terminal);
-      Report.process(run);
-      return run;
+      id = fusion.awaitProcess(t.namespace(), t.name(), known, PROCESS_TIMEOUT, p -> true).id();
     } finally {
       setCrons(t);
     }
+    Fusion.Process run =
+        fusion.awaitProcess(
+            t.namespace(),
+            t.name(),
+            known,
+            PROCESS_TIMEOUT,
+            p -> p.id().equals(id) && p.terminal());
+    Report.process(run);
+    return run;
   }
 
   /**

@@ -381,12 +381,6 @@ public final class Fusion {
         .get();
   }
 
-  /** Waits for the first new process that did work and finished. */
-  public Process awaitFinishedRun(
-      String database, String table, Set<String> known, Duration timeout) {
-    return awaitProcess(database, table, known, timeout, p -> p.ran() && p.terminal());
-  }
-
   /** Tasks of one optimizing process, as listed by the process's task tab. */
   public List<JsonNode> processTasks(String database, String table, String processId) {
     String[] ids = ids(database, table);
