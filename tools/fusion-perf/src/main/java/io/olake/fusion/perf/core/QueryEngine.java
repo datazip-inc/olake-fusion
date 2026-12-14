@@ -94,7 +94,8 @@ public final class QueryEngine implements AutoCloseable {
     List<Row> rows;
     try {
       rows = session.sql(String.format(Q1, quote(tableName))).collectAsList();
-    } catch (RuntimeException e) {
+    } catch (Exception e) {
+      // SparkException (a checked exception Scala does not declare) when the engine fails
       throw new PerfException("Q1 on " + tableName + " failed: " + e.getMessage(), e);
     }
     long millis = (System.nanoTime() - started) / 1_000_000;

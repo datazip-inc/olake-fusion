@@ -40,7 +40,8 @@ import java.util.List;
 /**
  * The regression flow: register a table on the pre-built dataset's Sn, run each compaction type
  * once from Sn and compare its duration with the baseline. With a query engine, TPC-H Q1 is timed
- * at Sn and after each type; a compaction must not change Q1's result.
+ * after each type, never at Sn (a reader of the uncompacted Sn needs more memory than the stack
+ * has); every type must give the same Q1 result as the first type queried.
  */
 public final class RegressionRun {
   private static final Logger LOG = LoggerFactory.getLogger(RegressionRun.class);
@@ -53,23 +54,16 @@ public final class RegressionRun {
     this.settings = settings;
   }
 
-  /** The results of one run: each type's, and Q1's latency at Sn. */
+  /** The results of one run, one per type. */
   public static final class Results {
     private final List<CompactionResult> types;
-    private final Long snQueryMs;
 
-    Results(List<CompactionResult> types, Long snQueryMs) {
+    Results(List<CompactionResult> types) {
       this.types = List.copyOf(types);
-      this.snQueryMs = snQueryMs;
     }
 
     public List<CompactionResult> types() {
       return types;
-    }
-
-    /** How long Q1 took at Sn, before any compaction, or null when it was not run. */
-    public Long snQueryMs() {
-      return snQueryMs;
     }
   }
 
@@ -78,7 +72,6 @@ public final class RegressionRun {
    * table back to Sn. The table is not dropped and the run's files are not deleted.
    *
    * @param runId names the run's table
-   * @throws PerfException when Q1 fails at Sn
    */
   public Results compactDataset(Dataset dataset, String runId) {
     TableIdentifier id =
@@ -87,22 +80,13 @@ public final class RegressionRun {
             env.tableId().name() + "_" + runId.replaceAll("[^A-Za-z0-9_]", "_"));
     Table table = RunTable.register(env.catalog(), id, dataset);
     try {
-      QueryEngine.Result sn = null;
-      QueryEngine engine = env.queryEngine();
-      if (engine != null) {
-        // The first query also loads classes and fills caches in the engine; it is not timed.
-        engine.tpchQ1(table.name());
-        sn = engine.tpchQ1(table.name());
-        LOG.info("{}: Q1 at Sn took {} ms", table.name(), sn.millis());
-      }
-      return new Results(
-          compactFrom(table, dataset.snSnapshotId(), sn), sn == null ? null : sn.millis());
+      return new Results(compactFrom(table, dataset.snSnapshotId()));
     } finally {
       RunTable.rollBackToSn(table, dataset);
     }
   }
 
-  private List<CompactionResult> compactFrom(Table table, long sn, QueryEngine.Result snQuery) {
+  private List<CompactionResult> compactFrom(Table table, long sn) {
     FusionCompaction fusion =
         new FusionCompaction(
             env.fusion(),
@@ -113,10 +97,12 @@ public final class RegressionRun {
             env.driverPod(),
             env.memorySampler());
     List<CompactionResult> results = new ArrayList<>();
+    // Q1's result after the first type queried; each later type must return the same.
+    QueryEngine.Result[] reference = new QueryEngine.Result[1];
     for (CompactionType type : settings.types()) {
       try {
         Snapshots.rollbackTo(table, sn);
-        results.add(queried(table, type, fusion.compactOnce(table, type), snQuery));
+        results.add(queried(table, type, fusion.compactOnce(table, type), reference));
       } catch (PerfException e) {
         // Keep the types already run; the types after this one are not run.
         LOG.error("{}: {} failed: {}", table.name(), type, e.getMessage());
@@ -129,29 +115,34 @@ public final class RegressionRun {
 
   /**
    * The result with Q1's latency on the run's commit; failed when Q1 fails or its result differs
-   * from Q1's at Sn. Only a run that committed as expected is queried.
+   * from {@code reference[0]}, Q1's result after the first type queried (set by that type). Only a
+   * run that committed as expected is queried, and only with a query engine.
    */
   private CompactionResult queried(
-      Table table, CompactionType type, CompactionResult result, QueryEngine.Result snQuery) {
-    if (snQuery == null || result.errorReason().isPresent()) {
+      Table table, CompactionType type, CompactionResult result, QueryEngine.Result[] reference) {
+    QueryEngine engine = env.queryEngine();
+    if (engine == null || result.errorReason().isPresent()) {
       return result;
     }
     QueryEngine.Result after;
     try {
-      after = env.queryEngine().tpchQ1(table.name());
+      after = engine.tpchQ1(table.name());
     } catch (PerfException e) {
       return result.asFailed(e.getMessage());
     }
     LOG.info("{}: Q1 after {} took {} ms", table.name(), type, after.millis());
     CompactionResult withQuery = result.withQueryMs(after.millis());
-    if (!after.rows().equals(snQuery.rows())) {
+    if (reference[0] == null) {
+      reference[0] = after;
+    } else if (!after.rows().equals(reference[0].rows())) {
       LOG.error(
-          "{}: Q1 after {} returned {}, at Sn {}",
+          "{}: Q1 after {} returned {}, after the first type {}",
           table.name(),
           type,
           after.rows(),
-          snQuery.rows());
-      return withQuery.asFailed("Q1 result after the run differs from Q1 at Sn (see the log)");
+          reference[0].rows());
+      return withQuery.asFailed(
+          "Q1 result after the run differs from Q1 after the first type (see the log)");
     }
     return withQuery;
   }
@@ -167,7 +158,6 @@ public final class RegressionRun {
 
   /** The baseline with this run's results added; only for a run whose exit code is 0. */
   public Baseline updatedBaseline(Baseline baseline, Results results, String commit, String date) {
-    return baseline.withRun(
-        results.types(), results.snQueryMs(), commit, date, settings.historySize());
+    return baseline.withRun(results.types(), commit, date, settings.historySize());
   }
 }
