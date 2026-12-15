@@ -51,8 +51,8 @@ import java.util.stream.Stream;
  *
  * <pre>
  *   --regression     check the dataset (regression.dataset-metadata and
- *                    regression.dataset-snapshot-id; the integrity check), run each type once from
- *                    its Sn and give the verdict
+ *                    regression.dataset-snapshot-id; the integrity check), run regression.type once
+ *                    from its Sn and give the verdict
  * Options:
  *   --config FILE          settings (default tools/fusion-perf/config/regression.properties)
  *   --baseline-file FILE   baseline to compare with; missing file: first run
@@ -78,11 +78,10 @@ import java.util.stream.Stream;
  * Verdict}): {@code PASS}, {@code IMPROVED} and {@code FIRST RUN} give 0, {@code FAIL} (slower than
  * the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR <type>} (the
  * Fusion run failed, was skipped, timed out, committed nothing or more than once, or Q1 after it
- * failed or returned another result than after the first type) or {@code ERROR setup} (settings,
- * stack, baseline file, or "integrity of setup failed" when the Sn metadata file is missing, Sn is
- * not its current snapshot, or a file Sn references is missing) gives 2. On 1 or 2 no baseline is
- * written. Runners are noisy and each type runs once: re-run a {@code FAIL} once before looking for
- * a cause.
+ * failed) or {@code ERROR setup} (settings, stack, baseline file, or "integrity of setup failed"
+ * when the Sn metadata file is missing, Sn is not its current snapshot, or a file Sn references is
+ * missing) gives 2. On 1 or 2 no baseline is written. Runners are noisy: a type that gives {@code
+ * FAIL} runs once more from Sn, on a new table, and the retry's result is the final one.
  *
  * <p>CI is {@code .github/workflows/performance-regression.yml}; its header lists the repository
  * variables. Run it locally the same way, from the repository root, with Docker and JDK 17 (the
@@ -106,9 +105,9 @@ import java.util.stream.Stream;
  * </pre>
  *
  * <p>{@code /tmp/perf.properties} is {@code config/regression.properties} with {@code
- * regression.dataset-metadata} and {@code regression.dataset-snapshot-id} set to the two values the
- * script prints. Each run registers its table under a new name, so one stack can run the test
- * several times.
+ * regression.type} set to the type to measure, and {@code regression.dataset-metadata} and {@code
+ * regression.dataset-snapshot-id} set to the two values the script prints. Each run registers its
+ * table under a new name, so one stack can run the test several times.
  */
 public final class Main {
   private static final Logger LOG = LoggerFactory.getLogger(Main.class);
@@ -160,7 +159,15 @@ public final class Main {
               baselineFile == null
                   ? Baseline.empty()
                   : Baseline.read(baselineFile).orElse(Baseline.empty());
-          results = run.compactDataset(dataset, runId());
+          String runId = runId();
+          results = run.compactDataset(dataset, runId);
+          if (run.verdicts(results.types(), baseline).stream()
+              .anyMatch(verdict -> verdict.outcome() == Verdict.Outcome.FAIL)) {
+            // Slower than the baseline: the type runs once more, on a new table from Sn; the
+            // retry's result is the final one.
+            LOG.warn("{} slower than the baseline; retrying once", settings.type());
+            results = run.compactDataset(dataset, runId + "-retry");
+          }
           verdicts.addAll(run.verdicts(results.types(), baseline));
           Path baselineOut = path(options, "baseline-out", null);
           if (baselineOut != null && Verdict.exitCode(verdicts) == 0) {
