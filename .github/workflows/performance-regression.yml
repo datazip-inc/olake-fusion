@@ -25,7 +25,8 @@
 #   exit 0 pass, 1 regression, 2 error (no verdict)
 # A push to staging or master compares with, and on a pass updates, that branch's baseline
 # artifact. A manual run, on any branch, compares with master's baseline and never saves one.
-# To start a branch's baseline again, delete its performance-baseline-<branch> artifact. Every run
+# To start a branch's baseline again, delete its performance-baseline-<branch> artifact (each "/"
+# of the branch name as "-": artifact names cannot hold "/"). Every run
 # uploads performance-results-<run id>: results.json and the Fusion and optimizer logs, with the AWS
 # credentials cut out.
 #
@@ -174,11 +175,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$OUT/baseline-in"
+          # Artifact names cannot hold "/" (chore(tests)/x); the upload step names it the same way.
+          artifact="performance-baseline-${BASELINE_BRANCH//\//-}"
+          echo "BASELINE_ARTIFACT=$artifact" >> "$GITHUB_ENV"
           fail() {
             printf '## Compaction performance regression\n\n```\nERROR  setup  baseline fetch: %s\n```\n\nExit code 2\n' "$1" >> "$GITHUB_STEP_SUMMARY"
             exit 2
           }
-          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=performance-baseline-$BASELINE_BRANCH&per_page=100" \
+          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact&per_page=100" \
             --jq '[.artifacts[] | select(.expired == false
                     and .workflow_run.head_repository_id == .workflow_run.repository_id
                     and .workflow_run.head_branch == env.BASELINE_BRANCH)]
@@ -233,7 +237,7 @@ jobs:
         if: success() && github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
-          name: performance-baseline-${{ github.ref_name }}
+          name: ${{ env.BASELINE_ARTIFACT }}
           path: ${{ env.OUT }}/baseline-out/baseline.json
           retention-days: 90
           if-no-files-found: error
