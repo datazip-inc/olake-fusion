@@ -48,8 +48,17 @@ public final class Verdict {
     this.line = line;
   }
 
-  /** Compares a measured run with the baseline median of its type (empty: first run). */
-  public static Verdict of(CompactionResult result, Optional<Double> baselineMs, double margin) {
+  /**
+   * Compares a measured run with the baseline median of its type. While the baseline holds fewer
+   * than {@code minRuns} runs of the type, the run is a first run: it passes and joins the
+   * baseline, and the line still shows its change against the median of the runs there are.
+   */
+  public static Verdict of(
+      CompactionResult result,
+      Optional<Double> baselineMs,
+      int baselineRuns,
+      int minRuns,
+      double margin) {
     String type = name(result.type());
     Optional<String> error = result.errorReason();
     if (error.isPresent()) {
@@ -68,6 +77,20 @@ public final class Verdict {
     }
     double baseline = baselineMs.get();
     double change = (current - baseline) / baseline * 100;
+    if (baselineRuns < minRuns) {
+      return new Verdict(
+          result.type(),
+          Outcome.FIRST_RUN,
+          String.format(
+              Locale.ROOT,
+              "PASS  %s  first run %d of %d: baseline %.1f s  current %.1f s  %+.1f %%",
+              type,
+              baselineRuns + 1,
+              minRuns,
+              baseline / 1000,
+              current / 1000,
+              change));
+    }
     Outcome outcome;
     if (current > baseline * (1 + margin)) {
       outcome = Outcome.FAIL;

@@ -80,8 +80,11 @@ import java.util.stream.Stream;
  * Fusion run failed, was skipped, timed out, committed nothing or more than once, or Q1 after it
  * failed) or {@code ERROR setup} (settings, stack, baseline file, or "integrity of setup failed"
  * when the Sn metadata file is missing, Sn is not its current snapshot, or a file Sn references is
- * missing) gives 2. On 1 or 2 no baseline is written. Runners are noisy: a type that gives {@code
- * FAIL} runs once more from Sn, on a new table, and the retry's result is the final one.
+ * missing) gives 2. A type with fewer than {@code regression.history-size} runs in the baseline is
+ * a {@code FIRST RUN}: it never fails, joins the baseline, and still shows its change against the
+ * median of the runs there are. On 1 or 2 no baseline is written. Runners are noisy: a type that
+ * gives {@code FAIL} runs once more from Sn, on a new table, and the retry's result is the final
+ * one.
  *
  * <p>CI is {@code .github/workflows/performance-regression.yml}; its header lists the repository
  * variables. Run it locally the same way, from the repository root, with Docker and JDK 17 (the

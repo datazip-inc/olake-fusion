@@ -19,7 +19,9 @@
 # Compaction performance regression test (issue #133, io.olake.fusion.perf.regression.Main): on the
 # integration-test stack (core services and the Spark Connect query engine), register a table on
 # the pre-built TPC-H dataset in S3, run one type once from its Sn, and compare the run's duration
-# with the median of the last passing runs of the same branch. One job (one stack, one runner) per
+# with the median of the last 5 passing runs of the same branch (regression.history-size; until
+# the baseline holds 5 runs of a type, its runs are first runs: they pass, join the baseline, and
+# the summary still shows their change against the median of the runs there are). One job (one stack, one runner) per
 # type: Lite (minor), Medium (major) and Full run in parallel, each with its own verdict; one
 # failed type fails the run. A type slower than the baseline runs once more,
 # and the retry's result is the final one. TPC-H Q1 is timed after the run (not at Sn). A red run
