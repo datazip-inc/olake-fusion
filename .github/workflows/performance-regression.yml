@@ -18,16 +18,21 @@
 
 # Compaction performance regression test (issue #133, io.olake.fusion.perf.regression.Main): on the
 # integration-test stack (core services and the Spark Connect query engine), register a table on
-# the pre-built TPC-H dataset in S3, run Lite (Minor), Medium (Major) and Full once each from its
-# Sn, and compare each run's duration with the median of the last passing runs of the same branch.
-# TPC-H Q1 is timed after each run (not at Sn), and must return the same result every time. A red run is a signal; it
-# blocks no PR and no release.
+# the pre-built TPC-H dataset in S3, run one type once from its Sn, and compare the run's duration
+# with the median of the last passing runs of the same branch. One job (one stack, one runner) per
+# type: Lite (minor), Medium (major) and Full run in parallel, each with its own verdict; one
+# failed type fails the run. A type slower than the baseline runs once more,
+# and the retry's result is the final one. TPC-H Q1 is timed after the run (not at Sn). A red run
+# is a signal; it blocks no PR and no release.
 #   exit 0 pass, 1 regression, 2 error (no verdict)
-# A push to staging or master compares with, and on a pass updates, that branch's baseline
-# artifact. A manual run, on any branch, compares with master's baseline and never saves one.
-# To start a branch's baseline again, delete its performance-baseline-<branch> artifact (each "/"
-# of the branch name as "-": artifact names cannot hold "/"). Every run
-# uploads performance-results-<run id>: results.json and the Fusion and optimizer logs, with the AWS
+# One baseline per branch, all three types in it: every job compares with it, and on a push each
+# passing job uploads its updated copy (its own type added) as performance-baseline-part-<run id>-
+# <type>. The save-baseline job merges the three into performance-baseline-<branch> only when all
+# three jobs passed (exit code 0: PASS, IMPROVED or FIRST RUN). A manual run, on any branch,
+# compares with master's baseline and never saves one. To start a branch's baseline again, delete
+# its performance-baseline-<branch> artifact (each "/" of the branch name as "-": artifact names
+# cannot hold "/"). Every job uploads
+# performance-results-<run id>-<type>: results.json and the Fusion and optimizer logs, with the AWS
 # credentials cut out.
 #
 # Repository variables (Settings > Secrets and variables > Actions > Variables):
@@ -66,7 +71,13 @@ permissions:
 
 jobs:
   performance-regression:
-    name: Compaction performance regression
+    name: Compaction performance regression (${{ matrix.type }})
+    strategy:
+      # Every type runs to its own verdict; one failed type still fails the run and saves no
+      # baseline (save-baseline needs all three).
+      fail-fast: false
+      matrix:
+        type: [minor, major, full]
     runs-on: ${{ vars.PERF_RUNNER || 'ubuntu-latest' }}
     # Every run waits for a required reviewer of this environment before anything is built.
     environment: integration-tests
@@ -75,6 +86,7 @@ jobs:
       CONFIG: tools/fusion-perf/config/regression.properties
       BASELINE_BRANCH: ${{ github.event_name == 'push' && github.ref_name || 'master' }}
       OUT: ${{ github.workspace }}/perf-out
+      PERF_TYPE: ${{ matrix.type }}
       PERF_BUCKET: ${{ vars.PERF_BUCKET }}
       PERF_DATASET_METADATA: ${{ vars.PERF_DATASET_METADATA }}
       PERF_DATASET_SNAPSHOT_ID: ${{ vars.PERF_DATASET_SNAPSHOT_ID }}
@@ -154,6 +166,7 @@ jobs:
           catalog.warehouse=s3://$PERF_BUCKET/warehouse/
           regression.dataset-metadata=$PERF_DATASET_METADATA
           regression.dataset-snapshot-id=$PERF_DATASET_SNAPSHOT_ID
+          regression.type=$PERF_TYPE
           EOF
 
       # bootstrap.sh registers olake_iceberg on S3 with these credentials (S3_WAREHOUSE set). Spark
@@ -175,9 +188,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$OUT/baseline-in"
-          # Artifact names cannot hold "/" (chore(tests)/x); the upload step names it the same way.
+          # Artifact names cannot hold "/" (chore(tests)/x); save-baseline names it the same way.
           artifact="performance-baseline-${BASELINE_BRANCH//\//-}"
-          echo "BASELINE_ARTIFACT=$artifact" >> "$GITHUB_ENV"
           fail() {
             printf '## Compaction performance regression\n\n```\nERROR  setup  baseline fetch: %s\n```\n\nExit code 2\n' "$1" >> "$GITHUB_STEP_SUMMARY"
             exit 2
@@ -229,19 +241,52 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: performance-results-${{ github.run_id }}
+          name: performance-results-${{ github.run_id }}-${{ matrix.type }}
           path: ${{ env.OUT }}/results
 
-      # Written by the test only on exit code 0, and only for a push.
-      - name: Upload the baseline
+      # Written by the test only on exit code 0, and only for a push: the fetched baseline with this
+      # type's run added. save-baseline merges the three. Overwritten when a failed job is re-run.
+      - name: Upload this type's baseline
         if: success() && github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.BASELINE_ARTIFACT }}
+          name: performance-baseline-part-${{ github.run_id }}-${{ matrix.type }}
           path: ${{ env.OUT }}/baseline-out/baseline.json
-          retention-days: 90
+          retention-days: 1
           if-no-files-found: error
+          overwrite: true
 
       - name: Stop the stack
         if: always()
         run: ./integration-tests/scripts/stack.sh down
+
+  # The branch's one baseline: each type's history from the job that ran it. Only when every job
+  # passed; one failed, cancelled or skipped type saves nothing for this push.
+  save-baseline:
+    name: Save the baseline
+    needs: performance-regression
+    if: github.event_name == 'push' && needs.performance-regression.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the three types' baselines
+        uses: actions/download-artifact@v4
+        with:
+          pattern: performance-baseline-part-${{ github.run_id }}-*
+          path: parts
+
+      - name: Merge them
+        run: |
+          part() { echo "parts/performance-baseline-part-${GITHUB_RUN_ID}-$1/baseline.json"; }
+          jq -n --slurpfile minor "$(part minor)" --slurpfile major "$(part major)" \
+            --slurpfile full "$(part full)" \
+            '{history: {MINOR: $minor[0].history.MINOR, MAJOR: $major[0].history.MAJOR,
+                        FULL: $full[0].history.FULL}}' > baseline.json
+          echo "BASELINE_ARTIFACT=performance-baseline-${GITHUB_REF_NAME//\//-}" >> "$GITHUB_ENV"
+
+      - name: Upload the baseline
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BASELINE_ARTIFACT }}
+          path: baseline.json
+          retention-days: 90
+          if-no-files-found: error

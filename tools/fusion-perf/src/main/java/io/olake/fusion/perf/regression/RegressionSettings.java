@@ -25,16 +25,13 @@ import io.olake.fusion.perf.core.Dataset;
 import io.olake.fusion.perf.core.PerfConfig;
 
 import java.time.Duration;
-import java.util.Arrays;
-import java.util.List;
-import java.util.stream.Collectors;
 
 /** The {@code regression.*} settings, checked when the run starts. */
 public final class RegressionSettings {
   private final double margin;
   private final int historySize;
   private final Duration runTimeout;
-  private final List<CompactionType> types;
+  private final CompactionType type;
   private final long targetSizeBytes;
   private final Dataset dataset;
 
@@ -42,14 +39,7 @@ public final class RegressionSettings {
     this.margin = config.requirePositiveDouble("regression.margin");
     this.historySize = (int) config.requireLong("regression.history-size", 1);
     this.runTimeout = config.requireDuration("regression.run-timeout");
-    // Fusion plans a type on an unchanged snapshot only when it is higher than the last one
-    // (TableRuntimeRefreshExecutor.isNecessary), so the types always run Minor, Major, Full.
-    this.types =
-        Arrays.stream(config.require("regression.types").split(","))
-            .map(CompactionType::parse)
-            .distinct()
-            .sorted()
-            .collect(Collectors.toUnmodifiableList());
+    this.type = CompactionType.parse(config.require("regression.type"));
     this.targetSizeBytes = config.requireLong("fusion.target-size-bytes", 1);
     this.dataset =
         new Dataset(
@@ -74,8 +64,9 @@ public final class RegressionSettings {
     return runTimeout;
   }
 
-  public List<CompactionType> types() {
-    return types;
+  /** The one type this run measures. */
+  public CompactionType type() {
+    return type;
   }
 
   public long targetSizeBytes() {
