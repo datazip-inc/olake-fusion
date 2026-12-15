@@ -123,11 +123,21 @@ public final class RegressionRun {
     return result.withQueryMs(after.millis());
   }
 
-  /** One verdict per result against the baseline (a type with no history: first run). */
+  /**
+   * One verdict per result against the baseline (a type with fewer than regression.history-size
+   * runs in it: first run).
+   */
   public List<Verdict> verdicts(List<CompactionResult> results, Baseline baseline) {
     List<Verdict> verdicts = new ArrayList<>();
     for (CompactionResult result : results) {
-      verdicts.add(Verdict.of(result, baseline.median(result.type()), settings.margin()));
+      CompactionType type = result.type();
+      verdicts.add(
+          Verdict.of(
+              result,
+              baseline.median(type),
+              baseline.runs(type),
+              settings.historySize(),
+              settings.margin()));
     }
     return verdicts;
   }
