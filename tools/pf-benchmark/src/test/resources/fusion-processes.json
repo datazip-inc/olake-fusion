@@ -1,0 +1,14 @@
+{
+  "message": "success",
+  "code": 200,
+  "result": {
+    "list": [
+      {"processId": "101", "optimizingType": "MINOR", "status": "SUCCESS", "startTime": 1796032800000, "finishTime": 1796033100000, "failReason": null},
+      {"processId": "102", "optimizingType": "MINOR", "status": "FAILED", "startTime": 1796036400000, "finishTime": 1796036460000, "failReason": "task failed"},
+      {"processId": "103", "optimizingType": "MAJOR", "status": "CLOSED", "startTime": 1796040000000, "finishTime": 1796040030000, "failReason": null},
+      {"processId": "104", "optimizingType": "MINOR", "status": "CANCELED", "startTime": 1796043600000, "finishTime": 1796043610000, "failReason": null},
+      {"processId": "105", "optimizingType": "FULL", "status": "KILLED", "startTime": 1796047200000, "finishTime": 1796047260000, "failReason": null}
+    ],
+    "total": 5
+  }
+}

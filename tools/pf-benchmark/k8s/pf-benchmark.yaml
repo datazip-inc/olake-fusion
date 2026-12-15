@@ -1,0 +1,328 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Modified by Datazip Inc. in 2026
+#
+
+# Benchmark workloads (issue #117) for a cluster where Fusion is installed with the OLake-Helm chart.
+# Fill the ${...} placeholders with envsubst (see README.md):
+#   IMAGE                       the benchmark image (built on olakego/fusion-spark)
+#   FUSION_NAMESPACE            the Helm release namespace of Fusion
+#   INGESTION_CRON, COMPACTION_CRON   the same values as benchmark.properties
+#   COMPACTION_CPU_REQUEST, COMPACTION_MEMORY_REQUEST   the Fusion optimizer pod's requests
+#   COMPACTION_DRIVER_MEMORY    the driver JVM heap: compaction.spark.driver.memory (spark-submit
+#                               sets -Xmx from spark.driver.memory for the Fusion optimizer)
+#   QUERY_CPU, QUERY_MEMORY     the query pods (same for both arms)
+# Every object carries app=pf-benchmark; --stop deletes them by that label. CronJobs start
+# suspended and query Deployments at 0 replicas: --check starts them once the resources match.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pf-benchmark
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pf-benchmark
+  namespace: pf-benchmark
+---
+# The Spark arm's driver creates its executor pods here (D-14); the compaction pod reads its own
+# CronJob for the resource check (R14).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pf-benchmark
+  namespace: pf-benchmark
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "configmaps", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pf-benchmark
+  namespace: pf-benchmark
+subjects:
+  - {kind: ServiceAccount, name: pf-benchmark, namespace: pf-benchmark}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: pf-benchmark}
+---
+# Read-only access to the Fusion optimizer's Deployment and ConfigMap (R14).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pf-benchmark-read-optimizer
+  namespace: ${FUSION_NAMESPACE}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pf-benchmark-read-optimizer
+  namespace: ${FUSION_NAMESPACE}
+subjects:
+  - {kind: ServiceAccount, name: pf-benchmark, namespace: pf-benchmark}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: pf-benchmark-read-optimizer}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ingestion-spark
+  namespace: pf-benchmark
+  labels: {app: pf-benchmark, component: ingestion, arm: spark}
+spec:
+  schedule: "${INGESTION_CRON}"
+  timeZone: Etc/UTC
+  # created suspended: --check resumes every benchmark CronJob once the resources match (R14)
+  suspend: true
+  # a firing is skipped while the previous job still runs, so one set is never applied twice (E7)
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 10
+  jobTemplate:
+    metadata:
+      labels: {app: pf-benchmark, component: ingestion, arm: spark}
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels: {app: pf-benchmark, component: ingestion, arm: spark}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: pf-benchmark
+          containers:
+            - name: ingestion
+              image: ${IMAGE}
+              command: ["java", "-cp", "/opt/pf-benchmark/lib/*:/opt/spark/jars/*", "io.olake.fusion.benchmark.Main"]
+              args: ["--ingestion", "--arm", "spark"]
+              env:
+                # the JVM's default heap is 25 % of the pod
+                - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
+                - name: POD_IP
+                  valueFrom: {fieldRef: {fieldPath: status.podIP}}
+                - name: POD_NAME
+                  valueFrom: {fieldRef: {fieldPath: metadata.name}}
+                # Spark 3.5 on Java 17
+                - name: JDK_JAVA_OPTIONS
+                  value: "--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED"
+              envFrom:
+                - secretRef: {name: pf-benchmark-credentials}
+              resources:
+                requests: {cpu: "2", memory: 4Gi}
+                limits: {cpu: "2", memory: 4Gi}
+              volumeMounts:
+                - {name: config, mountPath: /etc/pf-benchmark}
+          volumes:
+            - name: config
+              configMap: {name: pf-benchmark-config}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ingestion-fusion
+  namespace: pf-benchmark
+  labels: {app: pf-benchmark, component: ingestion, arm: fusion}
+spec:
+  schedule: "${INGESTION_CRON}"
+  timeZone: Etc/UTC
+  # created suspended: --check resumes every benchmark CronJob once the resources match (R14)
+  suspend: true
+  # a firing is skipped while the previous job still runs, so one set is never applied twice (E7)
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 10
+  jobTemplate:
+    metadata:
+      labels: {app: pf-benchmark, component: ingestion, arm: fusion}
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels: {app: pf-benchmark, component: ingestion, arm: fusion}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: pf-benchmark
+          containers:
+            - name: ingestion
+              image: ${IMAGE}
+              command: ["java", "-cp", "/opt/pf-benchmark/lib/*:/opt/spark/jars/*", "io.olake.fusion.benchmark.Main"]
+              args: ["--ingestion", "--arm", "fusion"]
+              env:
+                # the JVM's default heap is 25 % of the pod
+                - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
+                - name: POD_IP
+                  valueFrom: {fieldRef: {fieldPath: status.podIP}}
+                - name: POD_NAME
+                  valueFrom: {fieldRef: {fieldPath: metadata.name}}
+                # Spark 3.5 on Java 17
+                - name: JDK_JAVA_OPTIONS
+                  value: "--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED"
+              envFrom:
+                - secretRef: {name: pf-benchmark-credentials}
+              resources:
+                requests: {cpu: "2", memory: 4Gi}
+                limits: {cpu: "2", memory: 4Gi}
+              volumeMounts:
+                - {name: config, mountPath: /etc/pf-benchmark}
+          volumes:
+            - name: config
+              configMap: {name: pf-benchmark-config}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: compaction-spark
+  namespace: pf-benchmark
+  labels: {app: pf-benchmark, component: compaction, arm: spark}
+spec:
+  schedule: "${COMPACTION_CRON}"
+  timeZone: Etc/UTC
+  # created suspended: --check resumes every benchmark CronJob once the resources match (R14)
+  suspend: true
+  # a firing is skipped while the previous job still runs, so one set is never applied twice (E7)
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 10
+  jobTemplate:
+    metadata:
+      labels: {app: pf-benchmark, component: compaction, arm: spark}
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels: {app: pf-benchmark, component: compaction, arm: spark}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: pf-benchmark
+          containers:
+            - name: compaction
+              image: ${IMAGE}
+              command: ["java", "-Xmx${COMPACTION_DRIVER_MEMORY}", "-cp", "/opt/pf-benchmark/lib/*:/opt/spark/jars/*", "io.olake.fusion.benchmark.Main"]
+              args: ["--compaction", "--arm", "spark"]
+              env:
+                - name: POD_IP
+                  valueFrom: {fieldRef: {fieldPath: status.podIP}}
+                - name: POD_NAME
+                  valueFrom: {fieldRef: {fieldPath: metadata.name}}
+                # Spark 3.5 on Java 17
+                - name: JDK_JAVA_OPTIONS
+                  value: "--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED"
+              envFrom:
+                - secretRef: {name: pf-benchmark-credentials}
+              resources:
+                # the Fusion optimizer pod's requests and limits, exactly as Helm sets them (R14)
+                requests: {cpu: "${COMPACTION_CPU_REQUEST}", memory: "${COMPACTION_MEMORY_REQUEST}"}
+              volumeMounts:
+                - {name: config, mountPath: /etc/pf-benchmark}
+          volumes:
+            - name: config
+              configMap: {name: pf-benchmark-config}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: query-spark
+  namespace: pf-benchmark
+  labels: {app: pf-benchmark, component: query, arm: spark}
+spec:
+  # 0 until --check passes and scales it to 1 (R14)
+  replicas: 0
+  selector:
+    matchLabels: {app: pf-benchmark, component: query, arm: spark}
+  template:
+    metadata:
+      labels: {app: pf-benchmark, component: query, arm: spark}
+    spec:
+      # long-lived: warms up once and runs Q1 on query.cron (D-13)
+      serviceAccountName: pf-benchmark
+      containers:
+        - name: query
+          image: ${IMAGE}
+          command: ["java", "-cp", "/opt/pf-benchmark/lib/*:/opt/spark/jars/*", "io.olake.fusion.benchmark.Main"]
+          args: ["--query", "--arm", "spark"]
+          env:
+            # the JVM's default heap is 25 % of the pod
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            # Spark 3.5 on Java 17
+            - name: JDK_JAVA_OPTIONS
+              value: "--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED"
+          envFrom:
+            - secretRef: {name: pf-benchmark-credentials}
+          resources:
+              requests: {cpu: "${QUERY_CPU}", memory: "${QUERY_MEMORY}"}
+              limits: {cpu: "${QUERY_CPU}", memory: "${QUERY_MEMORY}"}
+          volumeMounts:
+            - {name: config, mountPath: /etc/pf-benchmark}
+      volumes:
+        - name: config
+          configMap: {name: pf-benchmark-config}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: query-fusion
+  namespace: pf-benchmark
+  labels: {app: pf-benchmark, component: query, arm: fusion}
+spec:
+  # 0 until --check passes and scales it to 1 (R14)
+  replicas: 0
+  selector:
+    matchLabels: {app: pf-benchmark, component: query, arm: fusion}
+  template:
+    metadata:
+      labels: {app: pf-benchmark, component: query, arm: fusion}
+    spec:
+      # long-lived: warms up once and runs Q1 on query.cron (D-13)
+      serviceAccountName: pf-benchmark
+      containers:
+        - name: query
+          image: ${IMAGE}
+          command: ["java", "-cp", "/opt/pf-benchmark/lib/*:/opt/spark/jars/*", "io.olake.fusion.benchmark.Main"]
+          args: ["--query", "--arm", "fusion"]
+          env:
+            # the JVM's default heap is 25 % of the pod
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            # Spark 3.5 on Java 17
+            - name: JDK_JAVA_OPTIONS
+              value: "--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED"
+          envFrom:
+            - secretRef: {name: pf-benchmark-credentials}
+          resources:
+              requests: {cpu: "${QUERY_CPU}", memory: "${QUERY_MEMORY}"}
+              limits: {cpu: "${QUERY_CPU}", memory: "${QUERY_MEMORY}"}
+          volumeMounts:
+            - {name: config, mountPath: /etc/pf-benchmark}
+      volumes:
+        - name: config
+          configMap: {name: pf-benchmark-config}

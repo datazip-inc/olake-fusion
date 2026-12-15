@@ -1,0 +1,90 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Modified by Datazip Inc. in 2026
+#
+
+# One configuration for all modes and pods (D-5). Do not change it during a run.
+# All crons are 5-field Unix crons in UTC.
+
+# --- run
+run.id=run-1
+# optional: --run stops the run after this long (s, m, h or d), for example 3h
+run.duration=3h
+table.name=tpch.lineitem
+
+# --- storage (MinIO locally; credentials from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_REGION)
+input.location=s3://bench/tpch/sf1/
+results.location=s3://bench/results/run-1/
+s3.endpoint=http://minio:9000
+s3.path-style-access=true
+
+# --- catalogs: one REST catalog per arm (D-6)
+catalog.spark.uri=http://rest-spark:8181
+catalog.fusion.uri=http://rest-fusion:8181
+#catalog.spark.warehouse=s3://bench/warehouse-spark/
+#catalog.fusion.warehouse=s3://bench/warehouse-fusion/
+
+# --- crons (keep the CronJob schedules in k8s/ the same)
+ingestion.cron=*/2 * * * *
+query.cron=*/3 * * * *
+compaction.spark.cron=0 * * * *
+
+# --- Fusion arm (empty cron = that type never runs)
+fusion.minor.cron=0 * * * *
+fusion.major.cron=0 */8 * * *
+fusion.full.cron=
+fusion.target-size-bytes=536870912
+fusion.url=http://olake-fusion-rest.olake.svc.cluster.local:1630
+fusion.catalog=bench_fusion
+fusion.optimizer-ui-url=http://olake-fusion-optimizer.olake.svc.cluster.local:4040
+
+# --- Fusion optimizer (Helm) for the resource check (R14)
+fusion.kubernetes.namespace=olake
+fusion.optimizer.deployment=olake-fusion-optimizer
+fusion.optimizer.configmap=olake-fusion-optimizer-config
+
+# --- Spark arm compaction: Spark on Kubernetes in client mode (D-14). The resource keys must equal
+# the Helm optimizer's (fusion.optimizer.spark.extraConfig); --check refuses to start otherwise.
+compaction.spark.master=k8s://https://kubernetes.default.svc:443
+compaction.spark.submit.deployMode=client
+compaction.spark.kubernetes.namespace=pf-benchmark
+compaction.spark.kubernetes.container.image=olakego/fusion-pf-benchmark:local
+compaction.spark.kubernetes.authenticate.executor.serviceAccountName=pf-benchmark
+compaction.spark.kubernetes.executor.deleteOnTermination=true
+compaction.spark.executor.extraClassPath=/opt/pf-benchmark/lib/*
+# executor pods need the S3 credentials too (the driver gets them from the Secret via envFrom)
+compaction.spark.kubernetes.executor.secretKeyRef.AWS_ACCESS_KEY_ID=pf-benchmark-credentials:AWS_ACCESS_KEY_ID
+compaction.spark.kubernetes.executor.secretKeyRef.AWS_SECRET_ACCESS_KEY=pf-benchmark-credentials:AWS_SECRET_ACCESS_KEY
+compaction.spark.kubernetes.executor.secretKeyRef.AWS_REGION=pf-benchmark-credentials:AWS_REGION
+compaction.spark.driver.memory=1g
+compaction.spark.executor.memory=4g
+compaction.spark.executor.cores=1
+compaction.spark.dynamicAllocation.enabled=true
+compaction.spark.dynamicAllocation.shuffleTracking.enabled=true
+compaction.spark.shuffle.service.enabled=false
+compaction.spark.executor.maxNumFailures=2147483647
+compaction.spark.executor.failuresValidityInterval=10ms
+compaction.spark.task.maxFailures=4
+
+# --- query pods: local Spark inside each pod, same settings for both arms
+query.spark.master=local[4]
+query.spark.sql.shuffle.partitions=8
+
+# --- stop
+kubernetes.namespace=pf-benchmark
+stop.timeout-seconds=10

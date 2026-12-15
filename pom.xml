@@ -1599,5 +1599,12 @@
                 <module>tools/fusion-perf</module>
             </modules>
         </profile>
+        <profile>
+            <!-- Query runtime benchmark (issue #117); not part of the default build. -->
+            <id>pf-benchmark</id>
+            <modules>
+                <module>tools/pf-benchmark</module>
+            </modules>
+        </profile>
     </profiles>
 </project>
