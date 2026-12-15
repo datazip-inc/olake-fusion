@@ -1,0 +1,227 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Modified by Datazip Inc. in 2026
+
+# The Spark arm's long-lived driver: a Spark Connect server in client mode, so the pod is the
+# driver and its executors are pods of this namespace, with the same Spark settings as Fusion's
+# optimizer (integration-tests/docker/fusion-config.overlay.yaml) and at most __PARALLELISM__
+# executors. scripts/benchmark.sh fills in __PARALLELISM__ and applies it. Its own namespace keeps
+# its pods apart from Fusion's when the benchmark measures them.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: spark-arm
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spark
+  namespace: spark-arm
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spark-role
+  namespace: spark-arm
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "configmaps", "persistentvolumeclaims"]
+    verbs: ["get", "watch", "list", "create", "update", "delete", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spark-role-binding
+  namespace: spark-arm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spark-role
+subjects:
+  - kind: ServiceAccount
+    name: spark
+    namespace: spark-arm
+---
+# The executors run the same image as the driver, whose own entrypoint starts a Spark Connect
+# server: the template gives them Spark's entrypoint back.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spark-arm-executor-template
+  namespace: spark-arm
+data:
+  executor.yaml: |
+    apiVersion: v1
+    kind: Pod
+    spec:
+      containers:
+        - name: spark-kubernetes-executor
+          command: ["/opt/entrypoint.sh"]
+---
+# Headless service: a stable address for the executors to reach the driver
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-arm-driver
+  namespace: spark-arm
+spec:
+  clusterIP: None
+  selector:
+    app: spark-arm
+  ports:
+    - name: driver-rpc
+      port: 7078
+    - name: block-manager
+      port: 7079
+---
+# Spark Connect, reached from the host through the spark-arm-proxy container
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-arm-connect
+  namespace: spark-arm
+spec:
+  type: NodePort
+  selector:
+    app: spark-arm
+  ports:
+    - name: connect
+      port: 15002
+      nodePort: 30002
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-arm
+  namespace: spark-arm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spark-arm
+  template:
+    metadata:
+      labels:
+        app: spark-arm
+        # what the benchmark's pod readers look for (tools/fusion-perf core)
+        spark-role: driver
+    spec:
+      serviceAccountName: spark
+      containers:
+        - name: driver
+          image: fusion-spark-connect:test
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: AWS_REGION
+              value: us-east-1
+          volumeMounts:
+            - name: executor-template
+              mountPath: /opt/spark-arm
+          # what Spark gives a 1g driver in cluster mode: 1g plus the default 384m overhead, 1 core
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1408Mi
+            limits:
+              memory: 1408Mi
+          command:
+            - /opt/spark/bin/spark-submit
+          args:
+            - --master
+            - k8s://https://kubernetes.default.svc
+            - --deploy-mode
+            - client
+            - --class
+            - org.apache.spark.sql.connect.service.SparkConnectServer
+            - --name
+            - pf-bm-spark-arm
+            - --conf
+            - spark.driver.bindAddress=$(POD_IP)
+            - --conf
+            - spark.driver.host=spark-arm-driver.spark-arm.svc.cluster.local
+            - --conf
+            - spark.driver.port=7078
+            - --conf
+            - spark.driver.blockManager.port=7079
+            # executors are owned by this pod, so Kubernetes deletes them with it
+            - --conf
+            - spark.kubernetes.driver.pod.name=$(POD_NAME)
+            - --conf
+            - spark.kubernetes.namespace=spark-arm
+            - --conf
+            - spark.kubernetes.container.image=fusion-spark-connect:test
+            - --conf
+            - spark.kubernetes.container.image.pullPolicy=IfNotPresent
+            - --conf
+            - spark.kubernetes.executor.podTemplateFile=/opt/spark-arm/executor.yaml
+            - --conf
+            - spark.kubernetes.authenticate.driver.serviceAccountName=spark
+            # the same as Fusion's optimizer
+            - --conf
+            - spark.driver.memory=1g
+            - --conf
+            - spark.executor.memory=4g
+            - --conf
+            - spark.executor.cores=1
+            - --conf
+            - spark.dynamicAllocation.enabled=true
+            - --conf
+            - spark.dynamicAllocation.maxExecutors=__PARALLELISM__
+            - --conf
+            - spark.dynamicAllocation.shuffleTracking.enabled=true
+            - --conf
+            - spark.shuffle.service.enabled=false
+            # keeps ended executors' pods, so the benchmark can count them
+            - --conf
+            - spark.kubernetes.executor.deleteOnTermination=false
+            - --conf
+            - spark.connect.grpc.binding.port=15002
+            # the REST catalog "bench", as the query engines have it (spark-defaults.conf)
+            - --conf
+            - spark.sql.catalog.bench=org.apache.iceberg.spark.SparkCatalog
+            - --conf
+            - spark.sql.catalog.bench.type=rest
+            - --conf
+            - spark.sql.catalog.bench.uri=http://10.210.40.40:8181
+            - --conf
+            - spark.sql.catalog.bench.io-impl=org.apache.iceberg.aws.s3.S3FileIO
+            - --conf
+            - spark.sql.catalog.bench.s3.endpoint=http://10.210.40.5:9000
+            - --conf
+            - spark.sql.catalog.bench.s3.path-style-access=true
+            - --conf
+            - spark.sql.catalog.bench.s3.access-key-id=admin
+            - --conf
+            - spark.sql.catalog.bench.s3.secret-access-key=password
+            - --conf
+            - spark.sql.catalog.bench.client.region=us-east-1
+            - --conf
+            - spark.sql.catalog.bench.cache-enabled=false
+            - spark-internal
+      volumes:
+        - name: executor-template
+          configMap:
+            name: spark-arm-executor-template
