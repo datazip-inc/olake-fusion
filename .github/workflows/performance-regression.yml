@@ -81,7 +81,7 @@ jobs:
     runs-on: ${{ vars.PERF_RUNNER || 'ubuntu-latest' }}
     # Every run waits for a required reviewer of this environment before anything is built.
     environment: integration-tests
-    timeout-minutes: 180
+    timeout-minutes: 120
     env:
       CONFIG: tools/fusion-perf/config/regression.properties
       BASELINE_BRANCH: ${{ github.event_name == 'push' && github.ref_name || 'master' }}
