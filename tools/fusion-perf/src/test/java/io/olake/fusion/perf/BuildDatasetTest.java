@@ -22,13 +22,14 @@ package io.olake.fusion.perf;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.olake.fusion.perf.core.Dataset;
 import org.apache.iceberg.BaseTable;
 import org.apache.iceberg.CatalogUtil;
 import org.apache.iceberg.ContentFile;
+import org.apache.iceberg.DeleteFile;
+import org.apache.iceberg.FileContent;
 import org.apache.iceberg.FileScanTask;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.StaticTableOperations;
@@ -36,7 +37,9 @@ import org.apache.iceberg.data.IcebergGenerics;
 import org.apache.iceberg.data.Record;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.FileIO;
+import org.apache.iceberg.io.FileInfo;
 import org.apache.iceberg.io.PositionOutputStream;
+import org.apache.iceberg.io.SupportsPrefixOperations;
 import org.apache.iceberg.util.SnapshotUtil;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -58,14 +61,17 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
  * {@code scripts/BuildDataset.java}, the Java step of {@code scripts/build_dataset.sh}, writes the
  * dataset table straight to its destination: it runs the script as the shell script does (Java's
- * source launcher) against MinIO in a container, then reads the table back from MinIO.
+ * source launcher) against MinIO in a container, at 1 row per MiB so a few thousand rows give the
+ * full layout, then reads the table back from MinIO.
  */
 class BuildDatasetTest {
   /** The MinIO image of the integration-test stack (integration-tests/docker/images.txt). */
@@ -74,6 +80,7 @@ class BuildDatasetTest {
   private static final String USER = "admin";
   private static final String PASSWORD = "password";
   private static final String BUCKET = "perf";
+  private static final long S0_ROWS = 4000;
   private static final Path SCRIPT = Path.of("scripts", "BuildDataset.java");
 
   private static GenericContainer<?> minio;
@@ -129,9 +136,54 @@ class BuildDatasetTest {
     writeInputs();
     String location = "s3://" + BUCKET + "/datasets/reaches/";
 
-    Run run = build(location, 2);
+    Run run = build(location, false);
 
     assertEquals(0, run.exitCode, run.output);
+    checkLayout(location, run);
+  }
+
+  /**
+   * A build stopped before S0 was committed is continued: the S0 data files already written are
+   * reused and the result is the same table as a build that never stopped.
+   */
+  @Test
+  void resumeReusesTheDataFilesWritten() throws Exception {
+    writeInputs();
+    String location = "s3://" + BUCKET + "/datasets/resumed/";
+    Run full = build(location, false);
+    assertEquals(0, full.exitCode, full.output);
+    // keep what a build stopped after its fifth S0 data file leaves: the first metadata file and
+    // those five files
+    BaseTable built =
+        new BaseTable(
+            new StaticTableOperations(full.variable("PERF_DATASET_METADATA"), io), "built");
+    Snapshot s0 = built.snapshot(built.currentSnapshot().parentId());
+    List<String> s0Files = new ArrayList<>();
+    s0.addedDataFiles(io).forEach(file -> s0Files.add(file.path().toString()));
+    Collections.sort(s0Files);
+    Set<String> keep = new HashSet<>(s0Files.subList(0, 5));
+    String firstMetadata = null;
+    for (FileInfo file : ((SupportsPrefixOperations) io).listPrefix(location)) {
+      String path = file.location();
+      if (path.contains("/metadata/00000-")) {
+        firstMetadata = path;
+      } else if (!keep.contains(path)) {
+        io.deleteFile(path);
+      }
+    }
+    assertNotNull(firstMetadata);
+
+    Run resumed = build(location, true);
+
+    assertEquals(0, resumed.exitCode, resumed.output);
+    assertTrue(resumed.output.contains("resume: 5 S0 data files reused"), resumed.output);
+    assertTrue(resumed.output.contains("data file 5 of 21 reused"), resumed.output);
+    assertTrue(resumed.output.contains("data file 6 of 21 written"), resumed.output);
+    checkLayout(location, resumed);
+  }
+
+  /** Sn of a build of S0_ROWS rows at 1 row per MiB, and what CI checks before accepting it. */
+  private static void checkLayout(String location, Run run) throws Exception {
     String metadata = run.variable("PERF_DATASET_METADATA");
     long sn = Long.parseLong(run.variable("PERF_DATASET_SNAPSHOT_ID"));
     assertTrue(metadata.startsWith(location + "metadata/"), metadata);
@@ -142,41 +194,62 @@ class BuildDatasetTest {
     assertEquals(2, table.operations().current().formatVersion());
     assertEquals("test generator", table.properties().get("perf.generator"));
 
-    // S0, then one commit per set; each set's RF3 keys are one equality-delete file
+    // S0 is the bulk load; S1 (Sn) one CDC commit of RF3 updates
     List<Snapshot> history = new ArrayList<>();
     SnapshotUtil.currentAncestors(table).forEach(history::add);
     Collections.reverse(history);
-    assertEquals(3, history.size());
-    assertEquals("8", history.get(0).summary().get("perf.s0.row-count"));
-    for (int k = 1; k <= 2; k++) {
-      Map<String, String> summary = history.get(k).summary();
-      assertEquals(String.valueOf(k), summary.get("perf.set-number"));
-      assertEquals("1", summary.get("added-equality-delete-files"), summary.toString());
-    }
+    assertEquals(2, history.size());
+    // 4,000 dbgen rows make 32 files: 3 target-size (512 rows), 18 undersized (128 rows), 11
+    // fragments; S0 takes the 3,840 rows its files need
+    assertEquals("3840", history.get(0).summary().get("perf.s0.row-count"));
+    Map<String, String> s1 = history.get(1).summary();
+    assertEquals("11", s1.get("added-data-files"), s1.toString());
+    assertEquals("1", s1.get("added-equality-delete-files"), s1.toString());
+    // position deletes: 20 % of one target-size file (102 rows), 3 % of the others (15 and 3
+    // rows); equality deletes: 2 % of S0's rows (76)
+    assertEquals("186", s1.get("perf.updated-by-position-delete"), s1.toString());
+    assertEquals("76", s1.get("perf.updated-by-equality-delete"), s1.toString());
 
-    // every file Sn references is under the destination and in MinIO
+    Map<Long, Integer> filesByRows = new HashMap<>();
+    Map<String, Long> positionDeletes = new HashMap<>();
     try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
       for (FileScanTask task : tasks) {
         assertInDestination(location, task.file());
-        task.deletes().forEach(delete -> assertInDestination(location, delete));
+        long rows = task.file().recordCount();
+        filesByRows.merge(rows < 128 ? 0L : rows, 1, Integer::sum);
+        for (DeleteFile delete : task.deletes()) {
+          assertInDestination(location, delete);
+          if (delete.content() == FileContent.POSITION_DELETES) {
+            assertEquals(
+                null,
+                positionDeletes.put(task.file().path().toString(), delete.recordCount()),
+                "more than one position-delete file for " + task.file().path());
+          }
+        }
       }
     }
+    assertEquals(Map.of(512L, 3, 128L, 18, 0L, 11), filesByRows);
+    List<Long> counts = new ArrayList<>(positionDeletes.values());
+    Collections.sort(counts);
+    assertEquals(21, counts.size(), counts.toString());
+    assertEquals(List.of(15L, 15L, 102L), counts.subList(18, 21));
+    assertEquals(3L, counts.get(0));
 
-    // 8 S0 rows + 2 + 1 RF1 rows; RF3 replaced rows in place, a missing key was skipped
-    Map<String, String> comments = new HashMap<>();
+    // an update keeps the row count: each updated row is there once, in its new version
+    Set<String> keys = new HashSet<>();
+    int updated = 0;
     try (CloseableIterable<Record> rows = IcebergGenerics.read(table).build()) {
       for (Record row : rows) {
         String key = row.getField("l_orderkey") + "|" + row.getField("l_linenumber");
-        assertNull(comments.put(key, (String) row.getField("l_comment")), "duplicate " + key);
+        assertTrue(keys.add(key), "duplicate " + key);
+        if ("rf3 set 1".equals(row.getField("l_comment"))) {
+          updated++;
+        }
       }
     }
-    assertEquals(11, comments.size());
-    assertEquals("rf3 set 2", comments.get("1|1"));
-    assertEquals("rf3 set 1", comments.get("2|3"));
-    assertEquals("rf3 set 2", comments.get("3|2"));
-    assertEquals("original", comments.get("2|4"));
+    assertEquals(3840, keys.size());
+    assertEquals(186 + 76, updated);
 
-    // what CI checks before a run accepts this dataset
     new Dataset(metadata, sn).verify(io);
   }
 
@@ -188,7 +261,7 @@ class BuildDatasetTest {
       out.write("x".getBytes(StandardCharsets.UTF_8));
     }
 
-    Run run = build(location, 2);
+    Run run = build(location, false);
 
     assertEquals(2, run.exitCode, run.output);
     assertTrue(run.output.contains("is not empty"), run.output);
@@ -200,29 +273,15 @@ class BuildDatasetTest {
     assertTrue(io.newInputFile(path).exists(), path + " is not in MinIO");
   }
 
-  /** S0: orders 1 and 2, lines 1..4; set 1 and set 2 as prepare_inputs.py writes them. */
+  /** S0: orders 1 to 1,000, lines 1 to 4. */
   private void writeInputs() throws IOException {
-    Files.createDirectories(inputs.resolve("rf1"));
-    Files.createDirectories(inputs.resolve("rf3"));
-    write(
-        "lineitem.tbl",
-        row(1, 1),
-        row(1, 2),
-        row(1, 3),
-        row(1, 4),
-        row(2, 1),
-        row(2, 2),
-        row(2, 3),
-        row(2, 4));
-    write("rf1/set-1.tbl", row(3, 1), row(3, 2));
-    write("rf3/set-1.tbl", "1|1", "2|3");
-    write("rf1/set-2.tbl", row(4, 1));
-    // 1|1 again, 3|2 from set 1's RF1 rows, 9|9 does not exist
-    write("rf3/set-2.tbl", "1|1", "3|2", "9|9");
-  }
-
-  private void write(String name, String... lines) throws IOException {
-    Files.write(inputs.resolve(name), List.of(lines), StandardCharsets.UTF_8);
+    List<String> lines = new ArrayList<>();
+    for (long order = 1; order <= S0_ROWS / 4; order++) {
+      for (int line = 1; line <= 4; line++) {
+        lines.add(row(order, line));
+      }
+    }
+    Files.write(inputs.resolve("lineitem.tbl"), lines, StandardCharsets.UTF_8);
   }
 
   private static String row(long order, int line) {
@@ -238,7 +297,7 @@ class BuildDatasetTest {
   }
 
   /** Runs BuildDataset.java with the test classpath, as build_dataset.sh does with Maven's. */
-  private Run build(String location, int sets) throws Exception {
+  private Run build(String location, boolean resume) throws Exception {
     assertTrue(Files.isRegularFile(SCRIPT), SCRIPT.toAbsolutePath() + " is missing");
     String classpath =
         System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
@@ -248,18 +307,20 @@ class BuildDatasetTest {
                 "-cp",
                 classpath,
                 SCRIPT.toString(),
-                "--inputs",
-                inputs.toString(),
+                "--s0",
+                inputs.resolve("lineitem.tbl").toString(),
                 "--location",
                 location,
-                "--sets",
-                String.valueOf(sets),
+                "--rows-per-mib",
+                "1",
                 "--region",
                 "us-east-1",
                 "--s3-endpoint",
                 endpoint,
                 "--property",
-                "perf.generator=test generator")
+                "perf.generator=test generator",
+                "--resume",
+                String.valueOf(resume))
             .redirectErrorStream(true);
     builder.environment().put("AWS_ACCESS_KEY_ID", USER);
     builder.environment().put("AWS_SECRET_ACCESS_KEY", PASSWORD);
