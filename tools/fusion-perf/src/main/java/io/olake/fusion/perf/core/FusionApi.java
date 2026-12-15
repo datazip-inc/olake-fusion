@@ -37,7 +37,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The Fusion REST calls the perf tools need: login and a table's optimizing processes (Runs). */
+/**
+ * The Fusion REST calls the perf tools need: login, a table's optimizing processes (Runs), and
+ * plain calls for the benchmark's setup.
+ */
 public final class FusionApi {
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -85,6 +88,25 @@ public final class FusionApi {
               item.path("failReason").isNull() ? null : item.path("failReason").asText(null)));
     }
     return processes;
+  }
+
+  /** GETs {@code path} (under the server's base URL) and returns the body's "result". */
+  public JsonNode get(String path) {
+    return parse(send(HttpRequest.newBuilder(URI.create(baseUrl + path)).GET()), path)
+        .path("result");
+  }
+
+  /** Sends {@code method} with a JSON body (or none) and returns the body's "result". */
+  public JsonNode call(String method, String path, String jsonBody) {
+    HttpRequest.Builder request =
+        HttpRequest.newBuilder(URI.create(baseUrl + path))
+            .header("Content-Type", "application/json")
+            .method(
+                method,
+                jsonBody == null
+                    ? HttpRequest.BodyPublishers.noBody()
+                    : HttpRequest.BodyPublishers.ofString(jsonBody));
+    return parse(send(request), path).path("result");
   }
 
   private String send(HttpRequest.Builder request) {
