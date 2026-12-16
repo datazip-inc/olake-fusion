@@ -32,9 +32,9 @@
 # services in both:
 #   docker (default)  Fusion as a compose container, as in OLake-UI's docker-compose; the optimizer
 #                     is the Deployment of docker/spark-optimizer.yaml.
-#   helm              Fusion and the optimizer rendered from the pinned OLake-Helm chart
-#                     (HELM_CHART_VERSION) into the Kind cluster, namespace fusion; only the chart's
-#                     Fusion templates, with docker/helm/values.it.yaml.
+#   helm              Fusion and the optimizer Deployment rendered from the latest OLake-Helm chart
+#                     (or HELM_CHART_VERSION, when set) into the Kind cluster, namespace fusion;
+#                     only the chart's Fusion templates, with docker/helm/values.it.yaml.
 
 set -uo pipefail
 
@@ -51,7 +51,8 @@ MC_IMAGE="${MC_IMAGE:-olakego/mc:RELEASE.2025-04-03T17-07-56Z}"
 CURL_IMAGE="${CURL_IMAGE:-curlimages/curl:8.10.1}"
 STACK="${STACK:-docker}"
 HELM_CHART_REPO="${HELM_CHART_REPO:-https://datazip-inc.github.io/olake-helm}"
-HELM_CHART_VERSION="${HELM_CHART_VERSION:-0.0.38}"
+# Empty: the chart's latest release, so the tests follow what a Helm install gets today.
+HELM_CHART_VERSION="${HELM_CHART_VERSION:-}"
 # The release name: the chart's resources are olake-fusion, olake-fusion-optimizer, ...
 HELM_RELEASE=olake
 HELM_NAMESPACE=fusion
@@ -228,7 +229,8 @@ up_helm() {
   wait_done kind-setup
   wait_done mc
 
-  # The chart creates Fusion's database only for its own Postgres.
+  # Fusion's database, before the chart is applied. Chart 0.0.38 and older create it only for their
+  # own Postgres; newer ones also create it with an init container, which then finds it present.
   echo "Creating the fusion database..."
   for _ in $(seq 1 60); do
     docker exec fusion-test-postgres pg_isready -U iceberg -d iceberg >/dev/null 2>&1 && break
@@ -280,10 +282,14 @@ up_helm() {
 }
 
 # Renders the chart's Fusion templates with docker/helm/values.it.yaml. helm runs in a container,
-# so no local install is needed; the chart is fetched from its repository at the pinned version.
+# so no local install is needed; the chart is fetched from its repository, latest release unless
+# HELM_CHART_VERSION is set.
 helm_render() {
-  local args=(template "$HELM_RELEASE" olake --repo "$HELM_CHART_REPO" --version "$HELM_CHART_VERSION"
+  local args=(template "$HELM_RELEASE" olake --repo "$HELM_CHART_REPO"
     --namespace "$HELM_NAMESPACE" -f /values/values.it.yaml)
+  if [[ -n "$HELM_CHART_VERSION" ]]; then
+    args+=(--version "$HELM_CHART_VERSION")
+  fi
   local template
   for template in "${HELM_TEMPLATES[@]}"; do
     args+=(--show-only "$template")
