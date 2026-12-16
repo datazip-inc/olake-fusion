@@ -77,6 +77,13 @@ services:
     environment:
       API: http://fusion:1630/api/ams/v1
       OPTIMIZER_PARALLELISM: ${TEST_OPTIMIZER_PARALLELISM:-2}
+      SKIP_HIVE_CATALOG: ${SKIP_HIVE_CATALOG:-false}
+      # set by the performance workflow: olake_iceberg on AWS S3 instead of MinIO
+      S3_WAREHOUSE: ${S3_WAREHOUSE:-}
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
     volumes:
       - ./bootstrap.sh:/bootstrap.sh:ro
     entrypoint: ["/bin/sh", "/bootstrap.sh"]
@@ -139,6 +146,8 @@ services:
       - "${TEST_SPARK_CONNECT_PORT:-15002}:15002"
     environment:
       AWS_REGION: us-east-1
+      # The performance test sets 4g: its Q1 reads a large table with many equality deletes.
+      SPARK_DRIVER_MEMORY: ${TEST_SPARK_CONNECT_MEMORY:-1g}
 
   # The user's Hive Metastore, behind the olake_hive catalog. Its own metadata is in an embedded
   # Derby database, so it starts empty with every stack.
@@ -175,6 +184,9 @@ services:
     ports:
       - "${TEST_MINIO_PORT:-19000}:9000"
     command: ["server", "/data"]
+    # a named volume, so `stack.sh down --keep-storage` keeps the data (perf datasets)
+    volumes:
+      - minio-data:/data
 
   mc:
     image: olakego/mc:RELEASE.2025-04-03T17-07-56Z
@@ -275,3 +287,4 @@ networks:
 volumes:
   kind-kubeconfig:
   spark-home:
+  minio-data:
