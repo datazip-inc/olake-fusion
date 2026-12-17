@@ -158,4 +158,31 @@ public class TestOptimizingProcessesApi extends HealthApiTestBase {
     Assert.assertEquals(3, page.get("total").asInt());
     Assert.assertEquals(1, page.get("list").size());
   }
+
+  @Test
+  public void anotherWriterCommittingFirstStillFillsHealthAfter() {
+    Table table = createTable("demo", "busy");
+    List<DataFile> files = append(table, 0, 4, 25);
+    check("demo", "busy");
+    rewrite(table, files, 0, 100);
+    long committed = load("demo", "busy").currentSnapshot().snapshotId();
+    long run =
+        insertRun(
+            "demo",
+            "busy",
+            "MINOR",
+            ProcessStatus.SUCCESS,
+            Map.of(RunHealthSummary.COMMITTED_SNAPSHOT, String.valueOf(committed)));
+    // another writer commits between the run and the check after it
+    append(load("demo", "busy"), 1000, 1, 10);
+    check("demo", "busy");
+
+    JsonNode list =
+        get(tablePath("demo", "busy") + "/optimizing-processes?days=7&page=1&pageSize=10")
+            .result()
+            .get("list");
+    Assert.assertEquals(
+        String.valueOf(load("demo", "busy").currentSnapshot().snapshotId()),
+        row(list, run).get("after").get("snapshotId").asText());
+  }
 }

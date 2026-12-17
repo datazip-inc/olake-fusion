@@ -288,7 +288,6 @@ public class TableController {
         InlineTableExecutors.getInstance().getTableHealthScoreExecutor();
     Preconditions.checkState(executor != null, "health checks are not running");
 
-    executor.refreshSettings(runtime);
     try {
       executor.checkAsync(runtime).get(REFRESH_WAIT_MS, TimeUnit.MILLISECONDS);
     } catch (TimeoutException e) {

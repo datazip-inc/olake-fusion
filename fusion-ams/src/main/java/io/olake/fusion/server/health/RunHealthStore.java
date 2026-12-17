@@ -29,15 +29,18 @@ import io.olake.fusion.table.TableHealth;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
- * Writes health-after to the run that committed a snapshot, once the health job has checked it. The
- * keys and their format are {@link RunHealthSummary}'s.
+ * Writes health-after to a run once the health job has checked the table after it. The keys and
+ * their format are {@link RunHealthSummary}'s.
  */
 public class RunHealthStore extends PersistentBase {
 
   // a run's commit is normally checked within a minute, so only the latest runs can be waiting
   private static final int RUNS_TO_SCAN = 10;
+  // an older run without health-after keeps none, rather than get a much later health
+  private static final long MAX_AGE_MS = TimeUnit.DAYS.toMillis(1);
 
   private static final RunHealthStore INSTANCE = new RunHealthStore();
 
@@ -45,13 +48,17 @@ public class RunHealthStore extends PersistentBase {
     return INSTANCE;
   }
 
-  /** Writes health-after to the runs that committed the snapshot this health was checked on. */
+  /**
+   * Writes health-after to the table's recent runs that committed a snapshot and have none yet: the
+   * first check asked for after a run gives its health-after, whatever snapshot it saw (another
+   * writer may have committed in between).
+   */
   public void recordAfter(long tableId, TableHealth health) {
     String after = RunHealthSummary.encode(health);
     if (after == null) {
       return;
     }
-    String snapshotId = String.valueOf(health.getSnapshotId());
+    long now = System.currentTimeMillis();
     List<TableProcessMeta> runs =
         getAs(
             TableProcessMapper.class,
@@ -59,8 +66,9 @@ public class RunHealthStore extends PersistentBase {
     for (TableProcessMeta run : runs) {
       Map<String, String> summary = run.getSummary();
       if (summary == null
+          || !summary.containsKey(RunHealthSummary.COMMITTED_SNAPSHOT)
           || summary.containsKey(RunHealthSummary.HEALTH_AFTER)
-          || !snapshotId.equals(summary.get(RunHealthSummary.COMMITTED_SNAPSHOT))) {
+          || now - run.getFinishTime() >= MAX_AGE_MS) {
         continue;
       }
       Map<String, String> updated = new HashMap<>(summary);

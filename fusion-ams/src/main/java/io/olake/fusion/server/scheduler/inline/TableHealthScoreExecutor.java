@@ -38,26 +38,30 @@ import io.olake.fusion.server.utils.Telemetry;
 import io.olake.fusion.table.BasicTableSnapshot;
 import io.olake.fusion.table.TableHealth;
 import org.apache.iceberg.Snapshot;
+import org.apache.iceberg.Table;
 
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Checks the health of Iceberg tables on its own schedule and threads. A failure here never affects
- * any of the happy paths.
+ * Checks the health of every Iceberg table, whether optimizing is on or off, on its own schedule
+ * and threads. A failure here never affects any of the happy paths.
  *
- * <p>Every Iceberg table is checked, whether optimizing is on or off. The result is stored in the
- * table summary with the snapshot it was checked on. It is worked out again when the table's
- * current snapshot changes (from the files the new snapshots added and removed), when the count of
- * snapshots past the keep time changes, and once a day with a full scan of every manifest. Between
- * those, each check only moves the stored result's checkedAt.
+ * <p>A check works the health out again when the table's current snapshot changed (from the files
+ * the new snapshots added and removed), when the count of snapshots past the keep time changed, and
+ * once a day with a full scan of every manifest. Otherwise it only moves the stored health's
+ * checkedAt.
  *
- * <p>Bootstrap: a table without a stored result, or with one stored before incremental checks, gets
- * a full scan on its first check. First checks after a start are spread over {@link
- * #START_SPREAD_MS}; a table added later is not held back by that.
+ * <p>A table is checked once at a time. Checks come from the schedule, and are asked for after a
+ * run and by a refresh; a scheduled check is skipped while another runs, an asked-for one waits for
+ * it.
+ *
+ * <p>A table without a stored health gets a full scan on its first check. First checks after a
+ * start are spread over {@link #START_SPREAD_MS}; a table added later is not held back by that.
  */
 public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
@@ -68,13 +72,17 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   static final long START_SPREAD_MS = TimeUnit.MINUTES.toMillis(5);
 
   private final long interval;
-  // checks asked for outside the schedule, one per table at a time
-  private final Map<Long, CompletableFuture<TableHealth>> pendingChecks = new ConcurrentHashMap<>();
+  // table id → the check running for it, so a table is checked once at a time
+  private final Map<Long, ReentrantLock> locks = new ConcurrentHashMap<>();
+  // table id → the asked-for check of it not done yet, so asking twice costs one check
+  private final Map<Long, CompletableFuture<TableHealth>> askedChecks = new ConcurrentHashMap<>();
 
   public TableHealthScoreExecutor(TableService tableService, int poolSize, long interval) {
     super(tableService, poolSize);
     this.interval = interval;
   }
+
+  // ---- schedule ----
 
   @Override
   protected boolean enabled(TableRuntime tableRuntime) {
@@ -98,10 +106,49 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     return super.getStartDelay() + ThreadLocalRandom.current().nextLong(START_SPREAD_MS);
   }
 
-  // the spread is for the tables known at start; a new table gets its score without that wait
+  // the spread is for the tables known at start; a new table gets its health without that wait
   @Override
   public void handleTableAdded(FusionTable table, TableRuntime tableRuntime) {
     scheduleIfNecessary(tableRuntime, super.getStartDelay());
+  }
+
+  // ---- entry points ----
+
+  /** The scheduled check; skipped while another check of the table runs. */
+  @Override
+  public void execute(TableRuntime tableRuntime) {
+    ReentrantLock lock = lockOf(tableRuntime);
+    if (!lock.tryLock()) {
+      return;
+    }
+    try {
+      check((DefaultTableRuntime) tableRuntime, false);
+    } catch (Throwable t) {
+      logger.warn("Failed to check health of table {}", tableRuntime.getTableIdentifier(), t);
+      Telemetry.getInstance()
+          .trackFailure(Command.EVALUATE_TABLE_HEALTH, errorSource(tableRuntime), t);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * Asks for a check now (after a run, or by a refresh), whatever the snapshot, on this executor's
+   * threads. It waits for a check of the table that is running; when one asked for is already
+   * pending, that one is returned.
+   *
+   * @return the stored health; null when the table has no snapshot yet
+   */
+  public CompletableFuture<TableHealth> checkAsync(DefaultTableRuntime runtime) {
+    CompletableFuture<TableHealth> mine = new CompletableFuture<>();
+    CompletableFuture<TableHealth> pending =
+        askedChecks.compute(
+            runtime.getTableIdentifier().getId(),
+            (id, running) -> running != null && !running.isDone() ? running : mine);
+    if (pending == mine) {
+      submit(() -> runAsked(runtime, mine));
+    }
+    return pending;
   }
 
   @Override
@@ -114,107 +161,48 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     }
   }
 
-  @Override
-  public void execute(TableRuntime tableRuntime) {
-    try {
-      check((DefaultTableRuntime) tableRuntime, false);
-    } catch (Throwable t) {
-      logger.warn("Failed to check health of table {}", tableRuntime.getTableIdentifier(), t);
-      Telemetry.getInstance()
-          .trackFailure(Command.EVALUATE_TABLE_HEALTH, errorSource(tableRuntime), t);
-    }
-  }
-
-  /**
-   * Reloads the table's properties into its runtime now, as the refresh of every table does once a
-   * minute, so a settings change (optimizing on or off, crons, target size, snapshot expiry) shows
-   * at once.
-   */
-  public void refreshSettings(DefaultTableRuntime runtime) {
-    FusionTable table = loadTable(runtime);
-    // a catalog with caching on (Iceberg's default) can return the table as it was before the
-    // change: read its current metadata
-    table.table().refresh();
-    runtime.refresh(table);
-  }
-
-  /**
-   * Checks the table now, whatever its snapshot, on this executor's threads. When a check asked for
-   * this way is already running for the table, its result is returned instead, so asking twice
-   * costs one check.
-   *
-   * @return the stored health; null when the table has no snapshot yet
-   */
-  public CompletableFuture<TableHealth> checkAsync(DefaultTableRuntime runtime) {
-    long tableId = runtime.getTableIdentifier().getId();
-    CompletableFuture<TableHealth> created = new CompletableFuture<>();
-    CompletableFuture<TableHealth> current =
-        pendingChecks.compute(
-            tableId, (id, running) -> running != null && !running.isDone() ? running : created);
-    if (current == created) {
-      submit(
-          () -> {
-            try {
-              created.complete(check(runtime, true));
-            } catch (Throwable t) {
-              logger.warn("Failed to check health of table {}", runtime.getTableIdentifier(), t);
-              created.completeExceptionally(t);
-            } finally {
-              pendingChecks.remove(tableId, created);
-            }
-          });
-    }
-    return current;
-  }
+  // ---- the check ----
 
   /**
    * Checks one table and stores the result.
    *
-   * @param force check even when the snapshot is unchanged and the last check is recent
+   * @param asked asked for (after a run, or by a refresh): reload the table's settings, work the
+   *     health out whatever the snapshot, and give health-after to the runs waiting for it
    * @return the stored health, or null when the table has no snapshot yet
    */
-  public TableHealth check(DefaultTableRuntime runtime, boolean force) {
-    // loaded fresh, so a snapshot committed since the table's last refresh is checked too
+  public TableHealth check(DefaultTableRuntime runtime, boolean asked) {
+    // 1. the table as it is now: loaded fresh, so a snapshot committed since its refresh counts
     FusionTable table = loadTable(runtime);
+    if (asked) {
+      // a settings change saved just before (optimizing on or off, crons, target size, snapshot
+      // expiry) shows at once, as the refresh of every table would show it within a minute. A
+      // catalog with caching on (Iceberg's default) can return old metadata: read the current one
+      table.table().refresh();
+      runtime.refresh(table);
+    }
     Snapshot snapshot = table.table().currentSnapshot();
     if (snapshot == null) {
       return null;
     }
-    long snapshotId = snapshot.snapshotId();
     long now = System.currentTimeMillis();
-
-    TableHealth last = runtime.getTableHealth();
     // the same limits snapshot expiry uses
     long mustOlderThan =
         TableMaintainerFactory.createIcebergMaintainer(table, runtime).mustOlderThan(now);
     int minCount = runtime.getTableConfiguration().getSnapshotMinCount();
-    if (!force
-        && last != null
-        && last.getSnapshotId() == snapshotId
-        && now - last.getLastFullScanAt() < TableHealthCalculator.FULL_SCAN_INTERVAL_MS) {
-      // nothing committed since the last check: only snapshot buildup moves with time, and
-      // counting it uses the loaded metadata only
-      long expired =
-          TableHealthCalculator.countExpiredSnapshots(table.table(), mustOlderThan, minCount);
-      if (last.getCounts().getExpiredSnapshots() == expired) {
-        // the same health, confirmed now: only checkedAt moves, so "checked N min ago" stays true.
-        // An update of the table's summary row; no history row.
-        TableHealth confirmed = last.withCheckedAt(now);
-        runtime.setTableHealth(confirmed);
-        return confirmed;
-      }
+
+    // 2. nothing changed: the last health holds, confirmed now
+    TableHealth last = runtime.getTableHealth();
+    if (!asked && unchanged(table.table(), snapshot, last, mustOlderThan, minCount, now)) {
+      TableHealth confirmed = last.withCheckedAt(now);
+      runtime.setTableHealth(confirmed);
+      return confirmed;
     }
-    // pending input for the table summary metrics, only used while optimizing is on: worked out
-    // when the health is, so on the same snapshot
-    if (runtime.getOptimizingConfig().isEnabled()) {
-      runtime.setTableSummary(
-          IcebergTableUtil.createOptimizingEvaluator(
-                  runtime, table, new BasicTableSnapshot(snapshotId), Integer.MAX_VALUE)
-              .getPendingInput());
-    }
+
+    // 3. work the health out
     long tableId = runtime.getTableIdentifier().getId();
     HealthPartitionStore store = HealthPartitionStore.getInstance();
     PartitionRows partitions = store.rowsOf(tableId);
+    updatePendingInput(runtime, table, snapshot);
     TableHealth health =
         TableHealthCalculator.calculate(
             table.table(),
@@ -225,21 +213,79 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
             now,
             last,
             partitions);
-    // the partition counts with a history row first, in one transaction: a failure leaves them
-    // and the last health as they were
+
+    // 4. store it: the partition counts with a history row first, in one transaction (a failure
+    // leaves them and the last health as they were), then the table summary, and health-after of
+    // the runs waiting for it
     store.save(tableId, partitions, HealthHistoryStore.row(tableId, snapshot, health));
     runtime.setTableHealth(health);
-    try {
-      HealthHistoryStore.getInstance().cleanUp();
-    } catch (Exception e) {
-      logger.warn("Failed to clean up health history of table {}", runtime.getTableIdentifier(), e);
-    }
-    try {
-      RunHealthStore.getInstance().recordAfter(tableId, health);
-    } catch (Exception e) {
-      logger.warn(
-          "Failed to record health after runs of table {}", runtime.getTableIdentifier(), e);
+    bestEffort("clean up health history", runtime, HealthHistoryStore.getInstance()::cleanUp);
+    if (asked) {
+      bestEffort(
+          "record health after runs",
+          runtime,
+          () -> RunHealthStore.getInstance().recordAfter(tableId, health));
     }
     return health;
+  }
+
+  /**
+   * True when the last health still holds: the same snapshot, the daily full scan not due, and the
+   * same count of snapshots past the keep time (which moves with time alone).
+   */
+  private static boolean unchanged(
+      Table table,
+      Snapshot snapshot,
+      TableHealth last,
+      long mustOlderThan,
+      int minCount,
+      long now) {
+    return last != null
+        && last.getSnapshotId() == snapshot.snapshotId()
+        && now - last.getLastFullScanAt() < TableHealthCalculator.FULL_SCAN_INTERVAL_MS
+        && last.getCounts().getExpiredSnapshots()
+            == TableHealthCalculator.countExpiredSnapshots(table, mustOlderThan, minCount);
+  }
+
+  // pending input for the table summary metrics, used only while optimizing is on: worked out with
+  // the health, so on the same snapshot
+  private static void updatePendingInput(
+      DefaultTableRuntime runtime, FusionTable table, Snapshot snapshot) {
+    if (runtime.getOptimizingConfig().isEnabled()) {
+      runtime.setTableSummary(
+          IcebergTableUtil.createOptimizingEvaluator(
+                  runtime, table, new BasicTableSnapshot(snapshot.snapshotId()), Integer.MAX_VALUE)
+              .getPendingInput());
+    }
+  }
+
+  // ---- helpers ----
+
+  private void runAsked(DefaultTableRuntime runtime, CompletableFuture<TableHealth> future) {
+    ReentrantLock lock = lockOf(runtime);
+    lock.lock();
+    try {
+      future.complete(check(runtime, true));
+    } catch (Throwable t) {
+      logger.warn("Failed to check health of table {}", runtime.getTableIdentifier(), t);
+      future.completeExceptionally(t);
+    } finally {
+      lock.unlock();
+      askedChecks.remove(runtime.getTableIdentifier().getId(), future);
+    }
+  }
+
+  private ReentrantLock lockOf(TableRuntime tableRuntime) {
+    return locks.computeIfAbsent(
+        tableRuntime.getTableIdentifier().getId(), id -> new ReentrantLock());
+  }
+
+  // a failure is logged; the check goes on
+  private void bestEffort(String what, DefaultTableRuntime runtime, Runnable step) {
+    try {
+      step.run();
+    } catch (Exception e) {
+      logger.warn("Failed to {} of table {}", what, runtime.getTableIdentifier(), e);
+    }
   }
 }
