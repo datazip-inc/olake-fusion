@@ -46,6 +46,12 @@ public final class Env {
    */
   public static final String LOG_DIR = get("TEST_LOG_DIR", "/tmp/fusion-test-logs");
 
+  /**
+   * Memory limit the OOM test gives the optimizer pod: far below what its Spark driver needs to
+   * start (about 450Mi, measured on the Docker stack), so the kernel kills it as it starts.
+   */
+  public static final String OOM_MEMORY_LIMIT = get("TEST_OOM_MEMORY_LIMIT", "256Mi");
+
   /** Suffix of every name a run creates, so parallel runs never collide. */
   public static final String RUN_ID =
       get("TEST_RUN_ID", String.valueOf(System.currentTimeMillis() / 1000 % 1_000_000));

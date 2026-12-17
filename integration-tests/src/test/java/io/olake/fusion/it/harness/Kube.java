@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * kubectl on the stack's Kind cluster, run inside its control-plane node: what an operator does to
@@ -83,6 +84,44 @@ public final class Kube {
 
   public static void scale(String deployment, int replicas) {
     kubectl("scale", "deployment", deployment, "--replicas=" + replicas);
+  }
+
+  /**
+   * Sets the memory request and limit of every container of {@code deployment}, as an operator does
+   * in the Deployment's resources: Kubernetes rolls out new pods with it.
+   */
+  public static void setMemory(String deployment, String quantity) {
+    kubectl(
+        "set",
+        "resources",
+        "deployment/" + deployment,
+        "--requests=memory=" + quantity,
+        "--limits=memory=" + quantity);
+  }
+
+  /** Rolls {@code deployment} back to its previous revision. */
+  public static void rolloutUndo(String deployment) {
+    kubectl("rollout", "undo", "deployment/" + deployment);
+  }
+
+  /**
+   * Why the containers of the pods matching {@code selector} last terminated (for example {@code
+   * OOMKilled}), one entry per container that was restarted.
+   */
+  public static List<String> lastTerminationReasons(String selector) {
+    String out =
+        kubectl(
+            "get",
+            "pod",
+            "-l",
+            selector,
+            "-o",
+            "jsonpath={range .items[*].status.containerStatuses[*]}"
+                + "{.lastState.terminated.reason}{\"\\n\"}{end}");
+    return Arrays.stream(out.split("\\R"))
+        .map(String::trim)
+        .filter(reason -> !reason.isEmpty())
+        .collect(Collectors.toList());
   }
 
   /** Waits until every replica of {@code deployment} is updated and available. */
