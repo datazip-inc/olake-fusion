@@ -35,7 +35,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * One benchmark run's results directory: {@code query-<ARM>.csv}, {@code compaction-<ARM>.csv} and
+ * One benchmark run's results directory: {@code query-<ARM>.csv}, {@code commits-<ARM>.csv} and
  * {@code result.json}. {@code benchmark.sh} creates it and writes {@code logs/}.
  */
 final class Results {
@@ -55,8 +55,8 @@ final class Results {
         file("query", arm), QUERY_HEADER, time + "," + runtimeMs + "," + compactionMs(arm, time));
   }
 
-  synchronized void compaction(Arm arm, CompactionRow row) {
-    append(file("compaction", arm), CompactionRow.HEADER, row.csv());
+  synchronized void commit(Arm arm, CommitRow row) {
+    append(file("commits", arm), CommitRow.HEADER, row.csv());
   }
 
   /** The configs of the run. */
@@ -70,18 +70,22 @@ final class Results {
 
   /** Sum of the arm's compaction runs that ended by {@code time}, in milliseconds. */
   private long compactionMs(Arm arm, Instant time) {
-    Path file = file("compaction", arm);
+    Path file = file("commits", arm);
     if (!Files.exists(file)) {
       return 0;
     }
     long total = 0;
     for (String line : read(file)) {
-      if (line.isEmpty() || line.equals(CompactionRow.HEADER)) {
+      if (line.isEmpty() || line.equals(CommitRow.HEADER)) {
         continue;
       }
+      // time,type,detail,start,...: only a compaction has a start
       String[] fields = line.split(",", -1);
-      Instant start = Instant.parse(fields[0]);
-      Instant end = Instant.parse(fields[1]);
+      if (fields[3].isEmpty()) {
+        continue;
+      }
+      Instant end = Instant.parse(fields[0]);
+      Instant start = Instant.parse(fields[3]);
       if (!end.isAfter(time)) {
         total += end.toEpochMilli() - start.toEpochMilli();
       }

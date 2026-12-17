@@ -49,9 +49,10 @@ final class ArmResources implements AutoCloseable {
   }
 
   /**
-   * The row of a run from {@code start} to {@code end}; resources that cannot be read are empty.
+   * The row of a compaction run of {@code type} from {@code start} to {@code end}; resources that
+   * cannot be read are empty.
    */
-  CompactionRow row(Instant start, Instant end) {
+  CommitRow row(String type, String detail, Instant start, Instant end) {
     Integer executors = null;
     Double cores = null;
     try {
@@ -67,8 +68,10 @@ final class ArmResources implements AutoCloseable {
     } catch (RuntimeException e) {
       LOG.warn("executors not read for {} to {}: {}", start, end, e.getMessage());
     }
-    Long memoryBytes = ResourceUsage.Memory.of(memory.samples(), start, end).totalPeak();
-    return new CompactionRow(start, end, executors, memoryBytes, cores);
+    // null when no sample falls in the run: one shorter than the sampling interval
+    ResourceUsage.Memory runMemory = ResourceUsage.Memory.of(memory.samples(), start, end);
+    Long memoryBytes = runMemory == null ? null : runMemory.totalPeak();
+    return CommitRow.compaction(type, detail, start, end, executors, memoryBytes, cores);
   }
 
   @Override

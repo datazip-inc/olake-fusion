@@ -42,6 +42,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -60,9 +61,9 @@ final class Ingestion {
   /**
    * Applies set k + 1, k being the set in the latest ingestion snapshot's summary (D-3).
    *
-   * @return the applied set, or -1 when set k + 1 is not prepared
+   * @return the commit, or null when set k + 1 is not prepared
    */
-  static int applyNext(BenchmarkEnv env, Table table) {
+  static CommitRow applyNext(BenchmarkEnv env, Table table) {
     table.refresh();
     int next = lastAppliedSet(table) + 1;
     BenchmarkSettings settings = env.settings();
@@ -71,7 +72,7 @@ final class Ingestion {
     InputFile rf3 = io.newInputFile(Prepare.rf3Location(settings, next));
     if (!rf1.exists() || !rf3.exists()) {
       LOG.info("{}: no set {} prepared", table.name(), next);
-      return -1;
+      return null;
     }
     long targetSize = settings.targetSizeBytes();
 
@@ -110,7 +111,8 @@ final class Ingestion {
     // a conflict is retried by Iceberg (commit.retry.*); a commit that still fails throws
     delta.set(Prepare.SET_KEY, String.valueOf(next)).commit();
     LOG.info("{}: set {} applied, {} rows updated", table.name(), next, current.size());
-    return next;
+    return CommitRow.ingestion(
+        Instant.ofEpochMilli(table.currentSnapshot().timestampMillis()), next, current.size());
   }
 
   /** The set in the summary of the newest snapshot that has one; compactions carry none. */

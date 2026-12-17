@@ -154,7 +154,16 @@ public final class Main {
               settings.ingestionCron(),
               () -> {
                 List<Integer> applied =
-                    forEachArm(arms, arm -> Ingestion.applyNext(env, tables.get(arm)));
+                    forEachArm(
+                        arms,
+                        arm -> {
+                          CommitRow row = Ingestion.applyNext(env, tables.get(arm));
+                          if (row == null) {
+                            return -1;
+                          }
+                          results.commit(arm, row);
+                          return 1;
+                        });
                 if (applied.stream().allMatch(set -> set == -1)) {
                   noSetsLeft.countDown();
                 }
@@ -176,7 +185,7 @@ public final class Main {
                 "spark-compaction",
                 settings.sparkCompactionCron(),
                 () ->
-                    results.compaction(
+                    results.commit(
                         Arm.SPARK,
                         sparkArm.compact(settings.table(Arm.SPARK), resources.get(Arm.SPARK)))));
       }
@@ -215,9 +224,13 @@ public final class Main {
     Results results = new Results(Paths.get(options.get("run-dir")));
     switch (command) {
       case "ingestion":
-        int set = Ingestion.applyNext(env, env.catalog().loadTable(id));
-        System.out.println(
-            set == -1 ? "no set prepared after the last applied one" : "set " + set + " applied");
+        CommitRow row = Ingestion.applyNext(env, env.catalog().loadTable(id));
+        if (row == null) {
+          System.out.println("no set prepared after the last applied one");
+        } else {
+          results.commit(arm, row);
+          System.out.println(row.detail);
+        }
         return 0;
       case "compaction":
         if (arm == Arm.FUSION) {
@@ -225,7 +238,7 @@ public final class Main {
         } else {
           try (ArmResources resources = new ArmResources(settings.kubectl(arm));
               SparkArm spark = new SparkArm(settings)) {
-            results.compaction(arm, spark.compact(id, resources));
+            results.commit(arm, spark.compact(id, resources));
           }
         }
         return 0;

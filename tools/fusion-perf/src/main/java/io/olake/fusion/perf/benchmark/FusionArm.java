@@ -37,6 +37,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -128,7 +129,8 @@ final class FusionArm {
           && recorded.add(process.processId())) {
         Instant start = Instant.ofEpochMilli(process.startTime());
         Instant end = Instant.ofEpochMilli(process.finishTime());
-        results.compaction(Arm.FUSION, resources.row(start, end));
+        results.commit(
+            Arm.FUSION, resources.row(typeName(process.type()), process.status(), start, end));
         LOG.info(
             "{}: Fusion run {} {} {}",
             table,
@@ -136,6 +138,20 @@ final class FusionArm {
             process.type(),
             process.status());
       }
+    }
+  }
+
+  /** Fusion's type as OLake-UI names it: Lite, Medium or Full. */
+  static String typeName(String optimizingType) {
+    switch (optimizingType) {
+      case "MINOR":
+        return "lite";
+      case "MAJOR":
+        return "medium";
+      case "FULL":
+        return "full";
+      default:
+        return optimizingType.toLowerCase(Locale.ROOT);
     }
   }
 

@@ -44,8 +44,10 @@ final class SparkArm implements AutoCloseable {
     this.session = SparkSession.builder().remote(settings.sparkArmUrl()).create();
   }
 
+  static final String TYPE = "rewrite_data_files";
+
   /** --compaction: one rewrite_data_files call; returns its row, failed calls too. */
-  CompactionRow compact(TableIdentifier table, ArmResources resources) {
+  CommitRow compact(TableIdentifier table, ArmResources resources) {
     String options =
         settings.sparkRewriteOptions().entrySet().stream()
             .map(e -> "'" + e.getKey() + "', '" + e.getValue() + "'")
@@ -59,14 +61,16 @@ final class SparkArm implements AutoCloseable {
             + (options.isEmpty() ? "" : ", options => map(" + options + ")")
             + ")";
     Instant start = Instant.now();
+    String status = "SUCCESS";
     try {
       session.sql(sql).collectAsList();
       LOG.info("{}: {} done", table, sql);
     } catch (Exception e) {
       // SparkException (checked in Scala, not declared) when the procedure fails
       LOG.error("{}: {} failed: {}", table, sql, e.getMessage());
+      status = "FAILED";
     }
-    return resources.row(start, Instant.now());
+    return resources.row(TYPE, status, start, Instant.now());
   }
 
   @Override
