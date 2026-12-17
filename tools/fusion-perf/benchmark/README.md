@@ -102,9 +102,21 @@ enough CPU and memory for both arms' executors, both drivers, the two query engi
 | File | Content |
 | --- | --- |
 | `query-FUSION.csv`, `query-SPARK.csv` | `time` (Q1 start, UTC), `runtime` (ms), `compaction_time` (ms: the arm's compaction runs that ended by `time`, summed) |
-| `compaction-FUSION.csv`, `compaction-SPARK.csv` | One row per compaction run: `start`, `end`, `executors` that ran, `memory_bytes` (peak working set of driver and executors), `cores` (requested by those executors) |
+| `commits-FUSION.csv`, `commits-SPARK.csv` | One row per commit on the arm's table: `time` (UTC; a compaction's is the end of its run), `type` (Fusion: `ingestion`, `lite`, `medium`, `full`; Spark: `ingestion`, `rewrite_data_files`), `detail` (ingestion: set and rows updated; compaction: `SUCCESS` or `FAILED`). A compaction also has `start`, the `executors` that ran, `memory_bytes` (peak working set of driver and executors) and `cores` (requested by those executors) |
 | `result.json` | Every setting of the run, its arms, start and end |
 | `logs/` | The benchmark's log, the stack's and the Spark pods' logs |
+
+### Graph
+
+```shell
+tools/fusion-perf/scripts/plot.py DIR/result/pf-bm/<YYYY-MM-DD>-<n>
+```
+
+writes `report.html` into the run's directory: Q1 latency over time, both arms in one chart, then
+each arm in its own chart. Each commit of `commits-<ARM>.csv` is a cross under the line, one
+colour per type, with a dotted line up to the latency line at the commit's time. Zoom by
+dragging, double-click to reset, hover for details, click a legend entry to hide it. It needs
+Python 3 only and works on a run that is still going; the page loads plotly.js from its CDN.
 
 A Fusion run is one optimizing process (skipped ones are not recorded). A Spark run is one
 `rewrite_data_files` call. Failed runs of both are recorded and logged.

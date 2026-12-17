@@ -112,10 +112,32 @@ classpath() {
   echo "$PERF_DIR/target/classes:$(cat "$PERF_DIR/target/classpath.txt")"
 }
 
+# exec_bench=1: replace the calling (sub)shell with the JVM.
 bench() {
-  java --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
+  ${exec_bench:+exec} java --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
     -cp "$CLASSPATH_VALUE" io.olake.fusion.perf.benchmark.Main \
     --config "$PERF_DIR/config/benchmark.properties" "$@"
+}
+
+# The stack's, the Spark arm's and the benchmark services' logs, into $RUN_DIR/logs.
+collect_logs() {
+  "$STACK" logs "$RUN_DIR/logs/stack" || true
+  mkdir -p "$RUN_DIR/logs/spark-arm"
+  for pod in $("${KUBECTL[@]}" -n spark-arm get pods -o name 2>/dev/null); do
+    "${KUBECTL[@]}" -n spark-arm logs "${pod#pod/}" --all-containers \
+      > "$RUN_DIR/logs/spark-arm/${pod#pod/}.log" 2>&1 || true
+  done
+  docker compose -f "$BM_COMPOSE" logs --no-color > "$RUN_DIR/logs/benchmark-services.log" 2>&1 || true
+  echo "Results in $RUN_DIR"
+}
+
+# Ctrl+C or kill: stop the benchmark, then collect the logs as a finished run does.
+stop_run() {
+  echo "Stopping the benchmark"
+  kill "$BENCH_PID" 2>/dev/null || true
+  wait "$BENCH_PID" 2>/dev/null || true
+  collect_logs
+  exit 130
 }
 
 prepare() {
@@ -172,16 +194,15 @@ run() {
   CLASSPATH_VALUE="$(classpath)"
   up 2>&1 | tee "$RUN_DIR/logs/stack-up.log"
   local status=0
-  bench "${overrides[@]}" run --run-dir "$RUN_DIR" --arms "$arms" 2>&1 \
-    | tee "$RUN_DIR/logs/benchmark.log" || status=$?
-  "$STACK" logs "$RUN_DIR/logs/stack" || true
-  mkdir -p "$RUN_DIR/logs/spark-arm"
-  for pod in $("${KUBECTL[@]}" -n spark-arm get pods -o name 2>/dev/null); do
-    "${KUBECTL[@]}" -n spark-arm logs "${pod#pod/}" --all-containers \
-      > "$RUN_DIR/logs/spark-arm/${pod#pod/}.log" 2>&1 || true
-  done
-  docker compose -f "$BM_COMPOSE" logs --no-color > "$RUN_DIR/logs/benchmark-services.log" 2>&1 || true
-  echo "Results in $RUN_DIR"
+  # In the background, so the trap runs as soon as a signal comes: bash runs a trap only after
+  # the foreground command ends. exec makes $! the JVM itself, not a subshell or tee.
+  (exec_bench=1 bench "${overrides[@]}" run --run-dir "$RUN_DIR" --arms "$arms") \
+    > >(tee "$RUN_DIR/logs/benchmark.log") 2>&1 &
+  BENCH_PID=$!
+  trap stop_run INT TERM
+  wait "$BENCH_PID" || status=$?
+  trap - INT TERM
+  collect_logs
   return $status
 }
 
