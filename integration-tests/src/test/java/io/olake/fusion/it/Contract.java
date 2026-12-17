@@ -38,6 +38,7 @@ public final class Contract {
     public static final String OPTIMIZER_GROUP = "spark-container";
     public static final String CATALOG = "olake_iceberg";
     public static final String HIVE_CATALOG = "olake_hive";
+
     public static final String ADMIN_USER = "admin";
     public static final String ADMIN_PASSWORD = "password";
 
@@ -103,6 +104,9 @@ public final class Contract {
         "/tables/catalogs/%s/dbs/%s/tables/%s/optimizing-processes";
     /** catalog, database, table. */
     public static final String SNAPSHOTS = "/tables/catalogs/%s/dbs/%s/tables/%s/snapshots";
+    /** catalog, database, table, process id. */
+    public static final String PROCESS_TASKS =
+        "/tables/catalogs/%s/dbs/%s/tables/%s/optimizing-processes/%s/tasks";
 
     public static final String RESOURCE_GROUPS = "/optimize/resourceGroups";
     /** optimizer group. */
@@ -143,6 +147,11 @@ public final class Contract {
 
     // Optimizers.
     public static final String TOUCH_TIME = "touchTime";
+    public static final String TOKEN = "token";
+    public static final String JOB_ID = "jobId";
+
+    // Optimizing tasks.
+    public static final String OPTIMIZER_TOKEN = "optimizerToken";
 
     // Optimizing processes.
     public static final String PROCESS_ID = "processId";

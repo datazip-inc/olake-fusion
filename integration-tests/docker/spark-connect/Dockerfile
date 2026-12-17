@@ -41,6 +41,8 @@ RUN cd $SPARK_HOME/jars \
     && chown spark:spark *.jar
 
 COPY integration-tests/docker/spark-connect/spark-defaults.conf $SPARK_HOME/conf/spark-defaults.conf
+# Adds global equality deletes, which OLake never writes; run by the tests with spark-shell -i.
+COPY integration-tests/docker/spark-connect/global-eq-deletes.scala $SPARK_HOME/scripts/global-eq-deletes.scala
 
 USER spark
 EXPOSE 15002
