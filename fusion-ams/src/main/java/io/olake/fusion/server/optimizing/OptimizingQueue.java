@@ -800,8 +800,9 @@ public class OptimizingQueue extends PersistentBase {
         try {
           hasCommitted = true;
           FusionTable committedTable = loadTable();
-          new IcebergTableCommit(targetSnapshotId, committedTable, taskMap.values()).commit();
-          recordCommittedSnapshot(committedTable);
+          Snapshot committed =
+              new IcebergTableCommit(targetSnapshotId, committedTable, taskMap.values()).commit();
+          recordCommittedSnapshot(committed);
           if (allTasksPrepared()) {
             status = ProcessStatus.SUCCESS;
           } else if (taskMap.values().stream()
@@ -894,9 +895,8 @@ public class OptimizingQueue extends PersistentBase {
 
     // Best effort: the snapshot the commit made, so the health job can fill in health-after
     // when it checks it. A check is asked for now rather than at its next interval.
-    private void recordCommittedSnapshot(FusionTable table) {
+    private void recordCommittedSnapshot(Snapshot snapshot) {
       try {
-        Snapshot snapshot = table.table().currentSnapshot();
         if (snapshot != null) {
           storedSummary.put(
               RunHealthSummary.COMMITTED_SNAPSHOT, String.valueOf(snapshot.snapshotId()));

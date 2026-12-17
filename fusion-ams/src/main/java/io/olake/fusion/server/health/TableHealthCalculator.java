@@ -24,13 +24,17 @@ import io.olake.fusion.config.OptimizingConfig;
 import io.olake.fusion.table.HealthCheckResult;
 import io.olake.fusion.table.HealthCounts;
 import io.olake.fusion.table.TableHealth;
+import org.apache.iceberg.BaseTable;
 import org.apache.iceberg.DataFile;
 import org.apache.iceberg.DeleteFile;
+import org.apache.iceberg.HasTableOperations;
 import org.apache.iceberg.ManifestFile;
 import org.apache.iceberg.ManifestFiles;
 import org.apache.iceberg.ManifestReader;
 import org.apache.iceberg.Snapshot;
+import org.apache.iceberg.StaticTableOperations;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.exceptions.ValidationException;
 import org.apache.iceberg.io.CloseableIterable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,7 +80,8 @@ public class TableHealthCalculator {
       Table table,
       Snapshot snapshot,
       OptimizingConfig config,
-      long snapshotTtlMillis,
+      long mustOlderThan,
+      int minCount,
       long now,
       TableHealth previous) {
     long targetSize = config.getTargetSize();
@@ -98,7 +103,7 @@ public class TableHealthCalculator {
       // also when adding on fell back to a full scan
       lastFullScanAt = now;
     }
-    counts.setExpiredSnapshots(countExpiredSnapshots(table, snapshot, snapshotTtlMillis, now));
+    counts.setExpiredSnapshots(countExpiredSnapshots(table, mustOlderThan, minCount));
 
     TableHealth health = score(counts);
     health.setSnapshotId(snapshot.snapshotId());
@@ -185,17 +190,32 @@ public class TableHealthCalculator {
     return counts;
   }
 
-  /** Snapshots snapshot expiry would remove: older than the keep time, never the current one. */
-  public static long countExpiredSnapshots(
-      Table table, Snapshot snapshot, long snapshotTtlMillis, long now) {
-    long expireBefore = now - snapshotTtlMillis;
-    long count = 0;
-    for (Snapshot s : table.snapshots()) {
-      if (s.snapshotId() != snapshot.snapshotId() && s.timestampMillis() < expireBefore) {
-        count++;
-      }
+  /**
+   * Snapshots Fusion's snapshot expiry would remove now: a dry run of the same expiry ({@code
+   * retainLast(minCount)}, {@code expireOlderThan(mustOlderThan)}), so snapshots held by branches
+   * and tags, and those their retention settings keep, are not counted. Runs on the loaded
+   * metadata: no catalog call, no commit.
+   */
+  public static long countExpiredSnapshots(Table table, long mustOlderThan, int minCount) {
+    Table loaded =
+        table instanceof HasTableOperations
+            ? new BaseTable(
+                new StaticTableOperations(
+                    ((HasTableOperations) table).operations().current(), table.io()),
+                table.name())
+            : table;
+    try {
+      return loaded
+          .expireSnapshots()
+          .retainLast(Math.max(minCount, 1))
+          .expireOlderThan(mustOlderThan)
+          .cleanExpiredFiles(false)
+          .apply()
+          .size();
+    } catch (ValidationException e) {
+      // gc.enabled=false: expiry cannot remove anything
+      return 0;
     }
-    return count;
   }
 
   static TableHealth score(HealthCounts counts) {

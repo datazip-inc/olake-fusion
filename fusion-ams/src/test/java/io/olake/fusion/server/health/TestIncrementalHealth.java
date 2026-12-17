@@ -26,6 +26,7 @@ import io.olake.fusion.io.DataTestHelpers;
 import io.olake.fusion.server.table.TableConfigurations;
 import io.olake.fusion.table.HealthCounts;
 import io.olake.fusion.table.TableHealth;
+import org.apache.amoro.shade.guava32.com.google.common.collect.Iterables;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.DataFile;
 import org.apache.iceberg.DeleteFile;
@@ -84,8 +85,9 @@ public class TestIncrementalHealth {
 
   private TableHealth calculate(TableHealth previous) {
     table.refresh();
+    long now = System.currentTimeMillis();
     return TableHealthCalculator.calculate(
-        table, table.currentSnapshot(), config, TTL, System.currentTimeMillis(), previous);
+        table, table.currentSnapshot(), config, now - TTL, 1, now, previous);
   }
 
   private static void assertSameCounts(HealthCounts expected, HealthCounts actual) {
@@ -119,6 +121,35 @@ public class TestIncrementalHealth {
     assertSameCounts(full.getCounts(), incremental.getCounts());
     Assert.assertEquals(full.getScore(), incremental.getScore());
     return incremental;
+  }
+
+  @Test
+  public void snapshotBuildupCountsWhatExpiryWouldRemove() {
+    for (int i = 0; i < 6; i++) {
+      append(i * 10, 10);
+    }
+    table.refresh();
+    List<Long> ids = new java.util.ArrayList<>();
+    table.snapshots().forEach(s -> ids.add(s.snapshotId()));
+    // a tag holds the second snapshot; the newest 2 are kept by keep.min-count
+    table.manageSnapshots().createTag("keep", ids.get(1)).commit();
+    table.refresh();
+    long olderThan = System.currentTimeMillis() + 1;
+
+    long counted = TableHealthCalculator.countExpiredSnapshots(table, olderThan, 2);
+    Assert.assertEquals("6 snapshots − 2 newest − 1 tagged", 3, counted);
+
+    int before = Iterables.size(table.snapshots());
+    table
+        .expireSnapshots()
+        .retainLast(2)
+        .expireOlderThan(olderThan)
+        .cleanExpiredFiles(false)
+        .commit();
+    table.refresh();
+    Assert.assertEquals(
+        "the same snapshots expiry removes", counted, before - Iterables.size(table.snapshots()));
+    Assert.assertEquals(0, TableHealthCalculator.countExpiredSnapshots(table, olderThan, 2));
   }
 
   @Test

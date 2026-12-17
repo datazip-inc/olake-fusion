@@ -26,6 +26,7 @@ import io.olake.fusion.TableRuntime;
 import io.olake.fusion.server.health.HealthHistoryStore;
 import io.olake.fusion.server.health.RunHealthStore;
 import io.olake.fusion.server.health.TableHealthCalculator;
+import io.olake.fusion.server.optimizing.maintainer.TableMaintainerFactory;
 import io.olake.fusion.server.scheduler.PeriodicTableScheduler;
 import io.olake.fusion.server.table.DefaultTableRuntime;
 import io.olake.fusion.server.table.TableService;
@@ -171,17 +172,18 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     long now = System.currentTimeMillis();
 
     TableHealth last = runtime.getTableHealth();
-    long snapshotTtlMillis =
-        TimeUnit.MINUTES.toMillis(runtime.getTableConfiguration().getSnapshotTTLMinutes());
+    // the same limits snapshot expiry uses
+    long mustOlderThan =
+        TableMaintainerFactory.createIcebergMaintainer(table, runtime).mustOlderThan(now);
+    int minCount = runtime.getTableConfiguration().getSnapshotMinCount();
     if (!force
         && last != null
         && last.getSnapshotId() == snapshotId
         && now - last.getLastFullScanAt() < TableHealthCalculator.FULL_SCAN_INTERVAL_MS) {
       // nothing committed since the last check: only snapshot buildup moves with time, and
-      // counting it reads metadata.json only
+      // counting it uses the loaded metadata only
       long expired =
-          TableHealthCalculator.countExpiredSnapshots(
-              table.table(), snapshot, snapshotTtlMillis, now);
+          TableHealthCalculator.countExpiredSnapshots(table.table(), mustOlderThan, minCount);
       if (last.getCounts().getExpiredSnapshots() == expired) {
         // the same health, confirmed now: only checkedAt moves, so "checked N min ago" stays true.
         // An update of the table's summary row; no history row.
@@ -200,7 +202,13 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     }
     TableHealth health =
         TableHealthCalculator.calculate(
-            table.table(), snapshot, runtime.getOptimizingConfig(), snapshotTtlMillis, now, last);
+            table.table(),
+            snapshot,
+            runtime.getOptimizingConfig(),
+            mustOlderThan,
+            minCount,
+            now,
+            last);
     runtime.setTableHealth(health);
     long tableId = runtime.getTableIdentifier().getId();
     try {
