@@ -279,6 +279,8 @@ public class DashboardServer {
       path(
           "/catalogs",
           () -> {
+            // deprecated: kept for one release for clients of the old API
+            get("/{catalog}/databases/{db}/tables", tableController::getDatabaseTableList);
             get("/{catalog}/databases", tableController::getDatabaseList);
             get("", tableController::getCatalogs);
             post("", catalogController::createCatalog);

@@ -23,6 +23,7 @@ package io.olake.fusion.server.dashboard.controller;
 import io.javalin.http.Context;
 import io.olake.fusion.Constants;
 import io.olake.fusion.ServerTableIdentifier;
+import io.olake.fusion.TableFormat;
 import io.olake.fusion.api.CatalogMeta;
 import io.olake.fusion.api.OptimizingService;
 import io.olake.fusion.client.OptimizingClientPools;
@@ -30,8 +31,10 @@ import io.olake.fusion.config.Configurations;
 import io.olake.fusion.exception.ObjectNotExistsException;
 import io.olake.fusion.process.ProcessStatus;
 import io.olake.fusion.server.catalog.CatalogManager;
+import io.olake.fusion.server.catalog.ServerCatalog;
 import io.olake.fusion.server.dashboard.ServerTableDescriptor;
 import io.olake.fusion.server.dashboard.TableListManager;
+import io.olake.fusion.server.dashboard.model.TableMeta;
 import io.olake.fusion.server.dashboard.model.TableOperation;
 import io.olake.fusion.server.dashboard.response.OkResponse;
 import io.olake.fusion.server.dashboard.response.PageResult;
@@ -72,6 +75,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -149,6 +153,9 @@ public class TableController {
         io.olake.fusion.table.TableSummary summary = tableRuntimeMeta.getTableSummary();
         if (summary != null) {
           serverTableMeta.setHealth(HealthInfoUtil.toInfo(summary.getHealth()));
+          if (summary.getHealth() != null) {
+            tableSummary.setHealthScore(summary.getHealth().getScore());
+          }
         }
       }
     } else {
@@ -546,6 +553,43 @@ public class TableController {
     } catch (NumberFormatException e) {
       throw new IllegalArgumentException(name + " must be a whole number: " + value);
     }
+  }
+
+  /**
+   * get table list of catalog.db, as before the Tables page: names and types only.
+   *
+   * @deprecated use {@code GET /api/ams/v1/tables?catalog=&db=}; kept for one release for clients
+   *     of the old API.
+   * @param ctx - context for handling the request and response
+   */
+  @Deprecated
+  public void getDatabaseTableList(Context ctx) {
+    String catalog = ctx.pathParam("catalog");
+    String db = ctx.pathParam("db");
+    String keywords = ctx.queryParam("keywords");
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(catalog) && StringUtils.isNotBlank(db),
+        "catalog.database can not be empty in any element");
+
+    ServerCatalog serverCatalog = catalogManager.getServerCatalog(catalog);
+    List<TableMeta> tables =
+        serverCatalog.listTables(db).stream()
+            .map(
+                idWithFormat ->
+                    new TableMeta(
+                        idWithFormat.getIdentifier().getTableName(),
+                        TableFormat.ICEBERG.equals(idWithFormat.getTableFormat())
+                            ? TableMeta.TableType.ICEBERG.toString()
+                            : String.valueOf(idWithFormat.getTableFormat())))
+            // Sort by table format and table name
+            .sorted(
+                (table1, table2) ->
+                    Objects.equals(table1.getType(), table2.getType())
+                        ? table1.getName().compareTo(table2.getName())
+                        : table1.getType().compareTo(table2.getType()))
+            .filter(t -> StringUtils.isBlank(keywords) || t.getName().contains(keywords))
+            .collect(Collectors.toList());
+    ctx.json(OkResponse.of(tables));
   }
 
   /**

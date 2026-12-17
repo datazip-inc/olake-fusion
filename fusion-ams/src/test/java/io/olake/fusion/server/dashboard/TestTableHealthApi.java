@@ -89,6 +89,21 @@ public class TestTableHealthApi extends HealthApiTestBase {
   }
 
   @Test
+  public void oldClientsStillGetHealthScoreAndTheTableList() {
+    append(createTable("demo", "legacy", false, SMALL_TARGET), 0, 2, 20);
+    JsonNode summary = get(tablePath("demo", "legacy") + "/details").result().get("tableSummary");
+    Assert.assertEquals("not checked yet", -1, summary.get("healthScore").asInt());
+
+    TableHealth stored = check("demo", "legacy");
+    summary = get(tablePath("demo", "legacy") + "/details").result().get("tableSummary");
+    Assert.assertEquals(stored.getScore(), summary.get("healthScore").asInt());
+
+    JsonNode tables = get("/api/ams/v1/catalogs/" + CATALOG + "/databases/demo/tables").result();
+    Assert.assertEquals("legacy", tables.get(0).get("name").asText());
+    Assert.assertEquals("ICEBERG", tables.get(0).get("type").asText());
+  }
+
+  @Test
   public void aCleanTableScores100() {
     append(createTable("demo", "clean", false, SMALL_TARGET), 0, 2, 20);
     check("demo", "clean");

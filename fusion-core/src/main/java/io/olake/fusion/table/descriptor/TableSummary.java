@@ -28,6 +28,8 @@ public class TableSummary {
   private String tableFormat;
   private long records;
   private String optimizingStatus;
+  // the health score, kept for clients of the old API; -1 when not checked yet
+  private int healthScore = -1;
 
   public TableSummary() {}
 
@@ -72,5 +74,21 @@ public class TableSummary {
 
   public void setOptimizingStatus(String optimizingStatus) {
     this.optimizingStatus = optimizingStatus;
+  }
+
+  /**
+   * The table's health score, -1 when not checked yet.
+   *
+   * @deprecated use {@code health.score} of the table details; kept for one release for clients of
+   *     the old API.
+   */
+  @Deprecated
+  public int getHealthScore() {
+    return healthScore;
+  }
+
+  @Deprecated
+  public void setHealthScore(int healthScore) {
+    this.healthScore = healthScore;
   }
 }
