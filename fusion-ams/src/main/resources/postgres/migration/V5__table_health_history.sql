@@ -43,3 +43,22 @@ COMMENT ON COLUMN table_health_history.operation IS 'Iceberg operation, e.g. app
 COMMENT ON COLUMN table_health_history.producer IS 'snapshot.producer: INGESTION or OPTIMIZE';
 COMMENT ON COLUMN table_health_history.score IS 'Health score, 0-100';
 COMMENT ON COLUMN table_health_history.checks IS 'Value of each check, JSON';
+
+-- Data files per partition of each table, for the small and medium file checks: a partition with
+-- one data file has nothing to merge it with. Each health check updates the partitions its new
+-- snapshots touched; a full scan rewrites the table's rows.
+CREATE TABLE IF NOT EXISTS table_health_partition
+(
+    table_id      BIGINT NOT NULL,
+    partition_key TEXT NOT NULL,
+    data_files    INT NOT NULL,
+    small_files   INT NOT NULL,
+    medium_files  INT NOT NULL,
+    PRIMARY KEY (table_id, partition_key)
+);
+COMMENT ON TABLE table_health_partition IS 'Data files per partition, for the small and medium file checks';
+COMMENT ON COLUMN table_health_partition.table_id IS 'Table identifier id';
+COMMENT ON COLUMN table_health_partition.partition_key IS 'Partition spec id and partition path, e.g. 1/day=2026-12-17';
+COMMENT ON COLUMN table_health_partition.data_files IS 'Data files in the partition';
+COMMENT ON COLUMN table_health_partition.small_files IS 'Of those, small files';
+COMMENT ON COLUMN table_health_partition.medium_files IS 'Of those, medium files';

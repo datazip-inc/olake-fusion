@@ -62,11 +62,10 @@ public class HealthHistoryStore extends PersistentBase {
   }
 
   /**
-   * Stores the health of the checked snapshot. At most once an hour, deletes rows last checked over
-   * 7 days ago (so a dropped table's history goes too) and each table's rows past its newest 10,080
-   * (one a minute for 7 days).
+   * The history row of the checked snapshot; stored with its partitions ({@link
+   * HealthPartitionStore#save}).
    */
-  public void record(long tableId, Snapshot snapshot, TableHealth health) {
+  public static HealthHistoryRow row(long tableId, Snapshot snapshot, TableHealth health) {
     Map<String, String> summary = snapshot.summary() == null ? Map.of() : snapshot.summary();
     HealthHistoryRow row = new HealthHistoryRow();
     row.setTableId(tableId);
@@ -79,8 +78,14 @@ public class HealthHistoryStore extends PersistentBase {
             SnapshotSummary.SNAPSHOT_PRODUCER, SnapshotSummary.SNAPSHOT_PRODUCER_DEFAULT));
     row.setScore(health.getScore());
     row.setChecks(encodeChecks(health));
-    doAs(TableHealthHistoryMapper.class, mapper -> mapper.upsert(row));
+    return row;
+  }
 
+  /**
+   * At most once an hour, deletes rows last checked over 7 days ago (so a dropped table's history
+   * goes too) and each table's rows past its newest 10,080 (one a minute for 7 days).
+   */
+  public void cleanUp() {
     long now = System.currentTimeMillis();
     long last = lastCleanup.get();
     if (now - last >= CLEANUP_INTERVAL_MS && lastCleanup.compareAndSet(last, now)) {

@@ -57,6 +57,10 @@ public class TestHealthScore {
               .build(),
           1);
     }
+    // one partition: its file is lone, so not mergeable, only when it is the only data file
+    boolean lone = counts.getDataFiles() == 1;
+    counts.setLoneFiles(
+        lone ? counts.getFragmentFiles() : 0, lone ? counts.getUndersizedFiles() : 0);
   }
 
   private static void equalityDeletes(HealthCounts counts, int files, long records) {
@@ -121,29 +125,30 @@ public class TestHealthScore {
 
   @Test
   public void smallFiles() {
-    // 100 files of 1 MB: 0.038 × (100 − 100 MB ÷ 128 MB) extra latency
+    // 100 files of 1 MB in one partition: all can be merged; 0.038 × 100 ÷ 1 file at target size
     HealthCounts counts = counts();
     dataFiles(counts, 100, MB, 1000);
     TableHealth health = TableHealthCalculator.score(counts);
     HealthCheckResult smallFiles = check(health, HealthCheckType.SMALL_FILES);
-    Assert.assertEquals(1.0, smallFiles.getValue(), 0);
+    Assert.assertEquals(1.0, smallFiles.getValue(), 1e-9);
     Assert.assertEquals(HealthStatus.CRITICAL, smallFiles.getStatus());
-    Assert.assertEquals(0.038 * (100 - 100.0 / 128), smallFiles.getAddedLatency(), 1e-9);
+    Assert.assertEquals(0.038 * 100, smallFiles.getAddedLatency(), 1e-9);
     Assert.assertEquals(Math.round(100 / (1 + smallFiles.getAddedLatency())), health.getScore());
     Assert.assertEquals(HealthStatus.CRITICAL, health.getStatus());
   }
 
   @Test
   public void fragmentsReasonAsInTheSpec() {
-    // the spec's example: 21 of 99 files are 8 MB small files, the rest at target size
+    // 23 small files of 8 MB, the rest at target size, all in one partition: 23 can be merged
     HealthCounts counts = counts();
-    dataFiles(counts, 21, 8 * MB, 1000);
-    dataFiles(counts, 78, TARGET, 1000);
+    dataFiles(counts, 23, 8 * MB, 1000);
+    dataFiles(counts, 77, TARGET, 1000);
     TableHealth health = TableHealthCalculator.score(counts);
     Assert.assertEquals(
         HealthStatus.WARNING, check(health, HealthCheckType.SMALL_FILES).getStatus());
     Assert.assertEquals(
-        "21% of data files are small files (21 of 99 files at 16 MB or less); warning limit is 20%."
+        "23% of data files are small files that can be merged (23 of 100 files; 23 files at 16 MB"
+            + " or less in all); warning limit is 20%."
             + " Each one is a file every query has to open. Lite runs merge them.",
         reason(health, HealthCheckType.SMALL_FILES));
   }
@@ -155,16 +160,18 @@ public class TestHealthScore {
     dataFiles(counts, 63, TARGET, 1000);
     TableHealth health = TableHealthCalculator.score(counts);
     HealthCheckResult mediumFiles = check(health, HealthCheckType.MEDIUM_FILES);
+    // 37 files of 64 MB in one partition: all can be merged
     Assert.assertEquals(0.37, mediumFiles.getValue(), 1e-9);
     Assert.assertEquals(HealthStatus.OK, mediumFiles.getStatus());
     Assert.assertNull(mediumFiles.getWarningLimit());
     Assert.assertEquals(
-        "37% of data files are medium files; under the 50% critical limit.",
+        "37% of data files are medium files that can be merged; under the 50% critical limit.",
         reason(health, HealthCheckType.MEDIUM_FILES));
 
     HealthCounts more = counts();
-    dataFiles(more, 60, 64 * MB, 1000);
-    dataFiles(more, 40, TARGET, 1000);
+    // 90 files of 20 MB fit in 15 at target: 75 extra
+    dataFiles(more, 90, 20 * MB, 1000);
+    dataFiles(more, 10, TARGET, 1000);
     Assert.assertEquals(
         HealthStatus.CRITICAL,
         check(TableHealthCalculator.score(more), HealthCheckType.MEDIUM_FILES).getStatus());
@@ -186,7 +193,7 @@ public class TestHealthScore {
 
   @Test
   public void equalityDeletesByRows() {
-    // 5% of rows deleted: 1.2 × e^(9.2 × 0.05) − 1 added
+    // 5% of rows deleted: 1.2 + 7.5 × 0.05 + 115 × 0.05² − 1 added
     HealthCounts counts = counts();
     dataFiles(counts, 10, TARGET, 100);
     equalityDeletes(counts, 1, 50);
@@ -194,7 +201,7 @@ public class TestHealthScore {
     HealthCheckResult eq = check(health, HealthCheckType.EQUALITY_DELETES);
     Assert.assertEquals(0.05, eq.getValue(), 1e-9);
     Assert.assertEquals(HealthStatus.CRITICAL, eq.getStatus());
-    Assert.assertEquals(1.2 * Math.exp(9.2 * 0.05) - 1, eq.getAddedLatency(), 1e-9);
+    Assert.assertEquals(0.2 + 7.5 * 0.05 + 115 * 0.05 * 0.05, eq.getAddedLatency(), 1e-9);
   }
 
   @Test
@@ -283,13 +290,14 @@ public class TestHealthScore {
 
   @Test
   public void aCriticalCheckCapsAHighScoreAtWarning() {
-    // one tiny file: small files are 100% (Critical), but the added latency is small
+    // 4,500 old snapshots: snapshot buildup is Critical, but the added latency is small
     HealthCounts counts = counts();
-    dataFiles(counts, 1, MB, 1000);
+    dataFiles(counts, 1, TARGET, 1000);
+    counts.setExpiredSnapshots(4500);
     TableHealth health = TableHealthCalculator.score(counts);
     Assert.assertTrue(health.getScore() >= 80);
     Assert.assertEquals(
-        HealthStatus.CRITICAL, check(health, HealthCheckType.SMALL_FILES).getStatus());
+        HealthStatus.CRITICAL, check(health, HealthCheckType.SNAPSHOT_BUILDUP).getStatus());
     Assert.assertEquals(HealthStatus.WARNING, health.getStatus());
   }
 
@@ -318,19 +326,27 @@ public class TestHealthScore {
         "Score 98 is 80 or more. Snapshot buildup needs attention.",
         HealthInfoUtil.statusReason(TableHealthCalculator.score(snapshots)));
 
-    // one tiny file: small files Critical, score still 80 or more
+    // one tiny file: nothing to merge, so not a problem
     HealthCounts tiny = counts();
     dataFiles(tiny, 1, MB, 1000);
     Assert.assertEquals(
-        "Score 96 is 80 or more, but small files are critical, so the table is not Healthy.",
+        "Score 100 is 80 or more. No problems found.",
         HealthInfoUtil.statusReason(TableHealthCalculator.score(tiny)));
 
-    // equality deletes at 5%: 1.2 × e^(0.46) − 1 added
+    // snapshot buildup Critical, score still 80 or more
+    HealthCounts critical = counts();
+    dataFiles(critical, 1, TARGET, 1);
+    critical.setExpiredSnapshots(4500);
+    Assert.assertEquals(
+        "Score 98 is 80 or more, but snapshot buildup is critical, so the table is not Healthy.",
+        HealthInfoUtil.statusReason(TableHealthCalculator.score(critical)));
+
+    // equality deletes at 5%: 0.8625 added
     HealthCounts equality = counts();
     dataFiles(equality, 10, TARGET, 100);
     equalityDeletes(equality, 1, 50);
     Assert.assertEquals(
-        "Score 53 is between 50 and 79. Equality deletes add the most query time.",
+        "Score 54 is between 50 and 79. Equality deletes add the most query time.",
         HealthInfoUtil.statusReason(TableHealthCalculator.score(equality)));
 
     HealthCounts smallFiles = counts();

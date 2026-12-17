@@ -24,6 +24,8 @@ import io.olake.fusion.FusionTable;
 import io.olake.fusion.TableFormat;
 import io.olake.fusion.TableRuntime;
 import io.olake.fusion.server.health.HealthHistoryStore;
+import io.olake.fusion.server.health.HealthPartitionStore;
+import io.olake.fusion.server.health.PartitionRows;
 import io.olake.fusion.server.health.RunHealthStore;
 import io.olake.fusion.server.health.TableHealthCalculator;
 import io.olake.fusion.server.optimizing.maintainer.TableMaintainerFactory;
@@ -100,6 +102,16 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   @Override
   public void handleTableAdded(FusionTable table, TableRuntime tableRuntime) {
     scheduleIfNecessary(tableRuntime, super.getStartDelay());
+  }
+
+  @Override
+  public void handleTableRemoved(TableRuntime tableRuntime) {
+    long tableId = tableRuntime.getTableIdentifier().getId();
+    try {
+      HealthPartitionStore.getInstance().delete(tableId);
+    } catch (Exception e) {
+      logger.warn("Failed to delete health partitions of table {}", tableId, e);
+    }
   }
 
   @Override
@@ -200,6 +212,9 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
                   runtime, table, new BasicTableSnapshot(snapshotId), Integer.MAX_VALUE)
               .getPendingInput());
     }
+    long tableId = runtime.getTableIdentifier().getId();
+    HealthPartitionStore store = HealthPartitionStore.getInstance();
+    PartitionRows partitions = store.rowsOf(tableId);
     TableHealth health =
         TableHealthCalculator.calculate(
             table.table(),
@@ -208,13 +223,16 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
             mustOlderThan,
             minCount,
             now,
-            last);
+            last,
+            partitions);
+    // the partition counts with a history row first, in one transaction: a failure leaves them
+    // and the last health as they were
+    store.save(tableId, partitions, HealthHistoryStore.row(tableId, snapshot, health));
     runtime.setTableHealth(health);
-    long tableId = runtime.getTableIdentifier().getId();
     try {
-      HealthHistoryStore.getInstance().record(tableId, snapshot, health);
+      HealthHistoryStore.getInstance().cleanUp();
     } catch (Exception e) {
-      logger.warn("Failed to record health history of table {}", runtime.getTableIdentifier(), e);
+      logger.warn("Failed to clean up health history of table {}", runtime.getTableIdentifier(), e);
     }
     try {
       RunHealthStore.getInstance().recordAfter(tableId, health);

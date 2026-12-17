@@ -42,6 +42,8 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -83,11 +85,45 @@ public class TestIncrementalHealth {
     return DataTestHelpers.writeAndCommitDataFiles(table, records);
   }
 
+  // stands in for HealthPartitionStore: the partitions as of storedAt
+  private final Map<String, int[]> stored = new HashMap<>();
+  private long storedAt = -1;
+
   private TableHealth calculate(TableHealth previous) {
     table.refresh();
     long now = System.currentTimeMillis();
-    return TableHealthCalculator.calculate(
-        table, table.currentSnapshot(), config, now - TTL, 1, now, previous);
+    PartitionRows rows =
+        new PartitionRows() {
+          @Override
+          protected Map<String, int[]> stored(long snapshotId, Collection<String> keys) {
+            if (snapshotId != storedAt) {
+              return null;
+            }
+            Map<String, int[]> found = new HashMap<>();
+            keys.stream()
+                .filter(stored::containsKey)
+                .forEach(key -> found.put(key, stored.get(key).clone()));
+            return found;
+          }
+        };
+    TableHealth health =
+        TableHealthCalculator.calculate(
+            table, table.currentSnapshot(), config, now - TTL, 1, now, previous, rows);
+    if (rows.replacesAll()) {
+      stored.clear();
+    }
+    rows.counted()
+        .partitions()
+        .forEach(
+            (key, c) -> {
+              if (c[PartitionFileCounts.DATA_FILES] > 0) {
+                stored.put(key, c.clone());
+              } else {
+                stored.remove(key);
+              }
+            });
+    storedAt = health.getSnapshotId();
+    return health;
   }
 
   private static void assertSameCounts(HealthCounts expected, HealthCounts actual) {
@@ -108,6 +144,9 @@ public class TestIncrementalHealth {
         actual.getPositionDeleteRecords());
     Assert.assertEquals(
         "expiredSnapshots", expected.getExpiredSnapshots(), actual.getExpiredSnapshots());
+    Assert.assertEquals("loneSmallFiles", expected.getLoneSmallFiles(), actual.getLoneSmallFiles());
+    Assert.assertEquals(
+        "loneMediumFiles", expected.getLoneMediumFiles(), actual.getLoneMediumFiles());
   }
 
   /** The incremental result, checked against a full scan of the same snapshot. */
@@ -121,6 +160,70 @@ public class TestIncrementalHealth {
     assertSameCounts(full.getCounts(), incremental.getCounts());
     Assert.assertEquals(full.getScore(), incremental.getScore());
     return incremental;
+  }
+
+  // one file of tiny rows in the day partition
+  private List<DataFile> appendDay(int first, int rows, int day) {
+    String time = String.format("2022-01-%02dT12:00:00", day);
+    List<Record> records =
+        IntStream.range(first, first + rows)
+            .mapToObj(id -> DataTestHelpers.createRecord(id, "n" + id, 0L, time))
+            .collect(Collectors.toList());
+    return DataTestHelpers.writeAndCommitDataFiles(table, records);
+  }
+
+  @Test
+  public void loneSmallFilesArePerPartitionAndIncremental() throws IOException {
+    table =
+        new HadoopTables(new Configuration())
+            .create(
+                BasicTableTestHelper.TABLE_SCHEMA,
+                BasicTableTestHelper.SPEC,
+                Map.of("format-version", "2"),
+                temp.newFolder().getPath());
+    // one small file in each of 5 day partitions: nothing to merge
+    for (int day = 1; day <= 5; day++) {
+      appendDay(day * 100, 5, day);
+    }
+    TableHealth health = calculate(null);
+    Assert.assertEquals(5, health.getCounts().getFragmentFiles());
+    Assert.assertEquals("a lone file per partition", 0, health.getCounts().mergeableSmallFiles());
+    Assert.assertEquals(
+        "OK",
+        health.getChecks().stream()
+            .filter(c -> "SMALL_FILES".equals(c.getCheck()))
+            .findFirst()
+            .get()
+            .getStatus());
+
+    // a second file in day 2, then three in a new day 9: both of day 2's, all of day 9's
+    appendDay(1000, 5, 2);
+    health = incrementalMatchesFullScan(health);
+    Assert.assertEquals(2, health.getCounts().mergeableSmallFiles());
+    List<DataFile> day9 = appendDay(2000, 5, 9);
+    day9 = new java.util.ArrayList<>(day9);
+    day9.addAll(appendDay(2100, 5, 9));
+    day9.addAll(appendDay(2200, 5, 9));
+    health = incrementalMatchesFullScan(health);
+    Assert.assertEquals(5, health.getCounts().mergeableSmallFiles());
+
+    // day 9 merged into one file: it is lone, so not mergeable
+    table
+        .newRewrite()
+        .rewriteFiles(Set.copyOf(day9), Set.copyOf(appendFilesOnly(3000, 15, 9)))
+        .commit();
+    health = incrementalMatchesFullScan(health);
+    Assert.assertEquals(2, health.getCounts().mergeableSmallFiles());
+  }
+
+  // a data file for day, written but not committed
+  private List<DataFile> appendFilesOnly(int first, int rows, int day) {
+    String time = String.format("2022-01-%02dT12:00:00", day);
+    List<Record> records =
+        IntStream.range(first, first + rows)
+            .mapToObj(id -> DataTestHelpers.createRecord(id, "n" + id, 0L, time))
+            .collect(Collectors.toList());
+    return DataTestHelpers.writeDataFiles(table, records);
   }
 
   @Test

@@ -46,6 +46,12 @@ public interface TableHealthHistoryMapper {
           + " score = EXCLUDED.score, checks = EXCLUDED.checks")
   void upsert(@Param("row") HealthHistoryRow row);
 
+  /** The snapshot of the table's last stored check, or null. */
+  @Select(
+      "SELECT snapshot_id FROM table_health_history WHERE table_id = #{tableId}"
+          + " ORDER BY checked_at DESC LIMIT 1")
+  Long selectLastCheckedSnapshot(@Param("tableId") long tableId);
+
   /** The table's rows committed at or after {@code from}, oldest first. */
   @Select(
       "SELECT table_id, snapshot_id, commit_time, checked_at, operation, producer, score, checks"

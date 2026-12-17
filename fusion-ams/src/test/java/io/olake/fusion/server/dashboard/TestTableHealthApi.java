@@ -68,11 +68,15 @@ public class TestTableHealthApi extends HealthApiTestBase {
         "small files add the most: a Lite run", "MINOR", health.get("suggestedRun").asText());
 
     JsonNode smallFiles = check(health, "SMALL_FILES");
-    Assert.assertEquals(1.0, smallFiles.get("value").asDouble(), 0);
+    // three tiny files in one partition: all of them can be merged
+    Assert.assertEquals(1.0, smallFiles.get("value").asDouble(), 0.0001);
     Assert.assertEquals("CRITICAL", smallFiles.get("status").asText());
     Assert.assertTrue(
         smallFiles.get("reason").asText(),
-        smallFiles.get("reason").asText().startsWith("100% of data files are small files (3 of 3"));
+        smallFiles
+            .get("reason")
+            .asText()
+            .startsWith("100% of data files are small files that can be merged (3 of 3"));
     Assert.assertEquals(0.01, check(health, "EQUALITY_DELETES").get("value").asDouble(), 0.0001);
     Assert.assertEquals(
         4 / 300.0, check(health, "POSITION_DELETES").get("value").asDouble(), 0.0001);

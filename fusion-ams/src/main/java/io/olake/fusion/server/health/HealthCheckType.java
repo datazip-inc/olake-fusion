@@ -36,64 +36,73 @@ import java.util.Locale;
  * fitted to the health benchmark; limits are the same for every table.
  */
 public enum HealthCheckType {
-  /** Small files: data files at fragment size or less (target size ÷ fragment ratio). */
+  /**
+   * Small files: data files at fragment size or less (target size ÷ fragment ratio) that a run can
+   * merge; a small file that is the only data file in its partition is not counted.
+   */
   SMALL_FILES(
       0.20, 0.50, "MINOR", "Each one is a file every query has to open. Lite runs merge them.") {
     @Override
     long count(HealthCounts c) {
-      return c.getFragmentFiles();
+      return c.mergeableSmallFiles();
     }
 
     @Override
     double value(HealthCounts c) {
-      return share(c.getFragmentFiles(), c.getDataFiles());
+      return share(c.mergeableSmallFiles(), c.getDataFiles());
     }
 
     @Override
     double formula(HealthCounts c, double value) {
-      return smallFileLatency(c, c.getFragmentFiles(), c.getFragmentBytes());
+      return mergeableFileLatency(c, c.mergeableSmallFiles());
     }
 
     @Override
     public String describeValue(HealthCheckResult check, TableHealth health, boolean detailed) {
       HealthCounts c = health.getCounts();
-      String text = pct(check.getValue()) + "% of data files are small files";
+      String text = pct(check.getValue()) + "% of data files are small files that can be merged";
       return detailed
           ? String.format(
-              "%s (%d of %d files at %s or less)",
-              text, count(c), c.getDataFiles(), size(c.getFragmentSize()))
+              "%s (%d of %d files; %d files at %s or less in all)",
+              text, count(c), c.getDataFiles(), c.getFragmentFiles(), size(c.getFragmentSize()))
           : text;
     }
   },
 
-  /** Medium files: data files above fragment size but below the minimum target size. */
+  /**
+   * Medium files: data files above fragment size but below the minimum target size that a run can
+   * merge; as for small files, the only data file in a partition is not counted.
+   */
   MEDIUM_FILES(
       null, 0.50, "MAJOR", "Queries open more files than needed. Medium runs merge them.") {
     @Override
     long count(HealthCounts c) {
-      return c.getUndersizedFiles();
+      return c.mergeableMediumFiles();
     }
 
     @Override
     double value(HealthCounts c) {
-      return share(c.getUndersizedFiles(), c.getDataFiles());
+      return share(c.mergeableMediumFiles(), c.getDataFiles());
     }
 
     @Override
     double formula(HealthCounts c, double value) {
-      return smallFileLatency(c, c.getUndersizedFiles(), c.getUndersizedBytes());
+      return mergeableFileLatency(c, c.mergeableMediumFiles());
     }
 
     @Override
     public String describeValue(HealthCheckResult check, TableHealth health, boolean detailed) {
-      String text = pct(check.getValue()) + "% of data files are medium files";
+      HealthCounts c = health.getCounts();
+      String text = pct(check.getValue()) + "% of data files are medium files that can be merged";
       return detailed
           ? String.format(
-              "%s and can be merged (%d files of %s–%s)",
+              "%s (%d of %d files; %d files of %s–%s in all)",
               text,
-              count(health.getCounts()),
-              size(health.getCounts().getFragmentSize()),
-              size(health.getCounts().getMinTargetSize()))
+              count(c),
+              c.getDataFiles(),
+              c.getUndersizedFiles(),
+              size(c.getFragmentSize()),
+              size(c.getMinTargetSize()))
           : text;
     }
   },
@@ -115,11 +124,12 @@ public enum HealthCheckType {
       return rowShare(c.getEqualityDeleteRecords(), c.getRecords());
     }
 
-    // 1.2 × e^(9.2 × r), r = share of rows deleted; 1 when there are none. Fitted to the health
-    // benchmark: within 4% of every measured point (0.5% → 1.23×, 5% → 1.97×, 20% → 7.54×)
+    // 1.2 + 7.5 × r + 115 × r², r = share of rows deleted; 1 when there are none. Fitted to the
+    // health benchmark: within 7% of every measured point (0.5% → 1.24×, 5% → 1.86×,
+    // 20% → 7.30×); grows with the square of r, as each row is matched against the deleted keys
     @Override
     double formula(HealthCounts c, double value) {
-      return value == 0 ? 1 : 1.2 * Math.exp(9.2 * value);
+      return value == 0 ? 1 : 1.2 + 7.5 * value + 115 * value * value;
     }
 
     @Override
@@ -195,8 +205,9 @@ public enum HealthCheckType {
   };
 
   /**
-   * Extra latency per extra small file, as a share of the files the table would have at target:
-   * fitted to the average of the health benchmark at 30 ms and 100 ms per storage request.
+   * Extra latency per small or medium file a run can merge, as a share of the files the table would
+   * have at target size: fitted to the average of the health benchmark at 30 ms and 100 ms per
+   * storage request.
    */
   static final double FILE_SLOPE = 0.038;
 
@@ -292,13 +303,10 @@ public enum HealthCheckType {
     return rows == 0 ? 0 : (double) Math.min(deletedRows, rows) / rows;
   }
 
-  // latency = 1 + FILE_SLOPE × extra files ÷ files at target size,
-  // where extra files = files − their total size ÷ target size
-  private static double smallFileLatency(HealthCounts c, long files, long bytes) {
-    long targetSize = c.getTargetSize();
-    double filesAtTarget = Math.max(1.0, (double) c.getDataSize() / targetSize);
-    double extraFiles = Math.max(0, files - (double) bytes / targetSize);
-    return 1 + FILE_SLOPE * extraFiles / filesAtTarget;
+  // latency = 1 + FILE_SLOPE × files a run can merge ÷ files at target size
+  private static double mergeableFileLatency(HealthCounts c, long mergeableFiles) {
+    double filesAtTarget = Math.max(1.0, (double) c.getDataSize() / c.getTargetSize());
+    return 1 + FILE_SLOPE * mergeableFiles / filesAtTarget;
   }
 
   // describeValue of the delete checks

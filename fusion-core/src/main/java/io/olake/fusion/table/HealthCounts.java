@@ -47,6 +47,9 @@ public class HealthCounts {
   private long equalityDeleteRecords;
   private long positionDeleteFiles;
   private long positionDeleteRecords;
+  // small and medium files that are the only data file in their partition: no run can merge them
+  private long loneSmallFiles;
+  private long loneMediumFiles;
   // snapshots past the keep time that snapshot expiry would remove
   private long expiredSnapshots;
 
@@ -85,6 +88,11 @@ public class HealthCounts {
     }
   }
 
+  /** How a data file of this size counts: 1 small, 2 medium, 0 neither. */
+  public int sizeClass(long size) {
+    return size <= fragmentSize ? 1 : size <= minTargetSize ? 2 : 0;
+  }
+
   /**
    * True when both were counted with the same size limits, so one can be added on to. Counts stored
    * without size limits never match.
@@ -108,11 +116,15 @@ public class HealthCounts {
         || equalityDeleteFiles < 0
         || equalityDeleteRecords < 0
         || positionDeleteFiles < 0
-        || positionDeleteRecords < 0;
+        || positionDeleteRecords < 0
+        || loneSmallFiles < 0
+        || loneMediumFiles < 0;
   }
 
   public HealthCounts copy() {
     HealthCounts copy = new HealthCounts(targetSize, fragmentSize, minTargetSize);
+    copy.loneSmallFiles = loneSmallFiles;
+    copy.loneMediumFiles = loneMediumFiles;
     copy.dataFiles = dataFiles;
     copy.dataSize = dataSize;
     copy.records = records;
@@ -182,6 +194,29 @@ public class HealthCounts {
 
   public long getPositionDeleteRecords() {
     return positionDeleteRecords;
+  }
+
+  public long getLoneSmallFiles() {
+    return loneSmallFiles;
+  }
+
+  public long getLoneMediumFiles() {
+    return loneMediumFiles;
+  }
+
+  public void setLoneFiles(long loneSmallFiles, long loneMediumFiles) {
+    this.loneSmallFiles = loneSmallFiles;
+    this.loneMediumFiles = loneMediumFiles;
+  }
+
+  /** Small files a run can merge: those that share their partition with another data file. */
+  public long mergeableSmallFiles() {
+    return Math.max(0, fragmentFiles - loneSmallFiles);
+  }
+
+  /** Medium files a run can merge: those that share their partition with another data file. */
+  public long mergeableMediumFiles() {
+    return Math.max(0, undersizedFiles - loneMediumFiles);
   }
 
   public long getExpiredSnapshots() {
