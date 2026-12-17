@@ -24,10 +24,13 @@ import io.olake.fusion.config.Configurations;
 import io.olake.fusion.server.FusionManagementConf;
 import io.olake.fusion.server.table.TableService;
 import io.olake.fusion.server.utils.Telemetry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Clock;
 
 public class InlineTableExecutors {
+  private static final Logger LOG = LoggerFactory.getLogger(InlineTableExecutors.class);
 
   private static final InlineTableExecutors instance = new InlineTableExecutors();
   private SnapshotsExpiringExecutor snapshotsExpiringExecutor;
@@ -69,6 +72,12 @@ public class InlineTableExecutors {
     this.optimizingCommitExecutor =
         new OptimizingCommitExecutor(
             tableService, conf.getInteger(FusionManagementConf.OPTIMIZING_COMMIT_THREAD_COUNT));
+    if (conf.contains(FusionManagementConf.OPTIMIZING_RUNTIME_DATA_KEEP_DAYS)) {
+      LOG.warn(
+          "{} is deprecated and ignored: each table keeps its newest {} runs",
+          FusionManagementConf.OPTIMIZING_RUNTIME_DATA_KEEP_DAYS.key(),
+          OptimizingExpiringExecutor.KEEP_RUNS);
+    }
     this.optimizingExpiringExecutor =
         new OptimizingExpiringExecutor(
             tableService,

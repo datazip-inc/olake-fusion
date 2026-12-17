@@ -241,6 +241,18 @@ public class FusionManagementConf {
           .defaultValue(10)
           .withDescription("The number of threads that self-optimizing uses to submit results.");
 
+  /**
+   * @deprecated runs are no longer removed by age: each table keeps its newest 10,080. Accepted so
+   *     existing configs still start; a value is ignored with a warning.
+   */
+  @Deprecated
+  public static final ConfigOption<Integer> OPTIMIZING_RUNTIME_DATA_KEEP_DAYS =
+      ConfigOptions.key("self-optimizing.runtime-data-keep-days")
+          .intType()
+          .defaultValue(30)
+          .withDescription(
+              "Deprecated and ignored: each table keeps its newest 10,080 runs, whatever their age.");
+
   public static final ConfigOption<Integer> OPTIMIZING_RUNTIME_DATA_EXPIRE_INTERVAL_HOURS =
       ConfigOptions.key("self-optimizing.runtime-data-expire-interval-hours")
           .intType()

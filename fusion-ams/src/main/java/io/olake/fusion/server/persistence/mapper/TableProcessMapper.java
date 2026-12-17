@@ -46,6 +46,12 @@ public interface TableProcessMapper {
           + "create_time, finish_time, fail_message, process_parameters, summary "
           + "FROM table_process WHERE table_id = #{tableId} AND status = #{status} ";
 
+  /** The newest of the table's runs past its newest {@code keep}; null when it has no more. */
+  @Select(
+      "SELECT process_id FROM table_process WHERE table_id = #{tableId}"
+          + " ORDER BY process_id DESC LIMIT 1 OFFSET #{keep}")
+  Long selectNewestOverLimit(@Param("tableId") long tableId, @Param("keep") int keep);
+
   @Delete("DELETE FROM table_process WHERE process_id <= #{processId} AND table_id = #{tableId}")
   void deleteBefore(@Param("tableId") long tableId, @Param("processId") long processId);
 

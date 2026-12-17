@@ -73,13 +73,18 @@ public interface TableHealthHistoryMapper {
       })
   List<HealthHistoryRow> selectSince(@Param("tableId") long tableId, @Param("from") long from);
 
-  /** Deletes each table's rows past its newest {@code maxRows}, by commit time; all tables. */
+  /** The tables with more than {@code maxRows} rows. */
+  @Select(
+      "SELECT table_id FROM table_health_history GROUP BY table_id HAVING count(*) > #{maxRows}")
+  List<Long> selectTablesOverLimit(@Param("maxRows") int maxRows);
+
+  /** Deletes the table's rows past its newest {@code maxRows}, by commit time. */
   @Delete(
-      "DELETE FROM table_health_history h USING (SELECT table_id, snapshot_id, row_number()"
-          + " OVER (PARTITION BY table_id ORDER BY commit_time DESC, snapshot_id DESC) AS nth"
-          + " FROM table_health_history) r WHERE h.table_id = r.table_id"
-          + " AND h.snapshot_id = r.snapshot_id AND r.nth > #{maxRows}")
-  int deleteOverLimit(@Param("maxRows") int maxRows);
+      "DELETE FROM table_health_history h USING (SELECT snapshot_id, row_number()"
+          + " OVER (ORDER BY commit_time DESC, snapshot_id DESC) AS nth"
+          + " FROM table_health_history WHERE table_id = #{tableId}) r"
+          + " WHERE h.table_id = #{tableId} AND h.snapshot_id = r.snapshot_id AND r.nth > #{maxRows}")
+  int deleteOverLimit(@Param("tableId") long tableId, @Param("maxRows") int maxRows);
 
   /** Deletes every row last checked before {@code before}, for all tables. */
   @Delete(

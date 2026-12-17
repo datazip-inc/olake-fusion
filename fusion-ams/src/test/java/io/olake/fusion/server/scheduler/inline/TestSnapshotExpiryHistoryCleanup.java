@@ -37,30 +37,50 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-/** {@link OptimizingExpiringExecutor} also cleans {@code snapshot_expiry_process}. */
+/** {@link OptimizingExpiringExecutor} also cleans {@code snapshot_expiry_process}, by count. */
 public class TestSnapshotExpiryHistoryCleanup extends SnapshotExpiryTestBase {
 
   private static final long TABLE_ID = 7L;
 
   @Test
-  public void historyCleanupDeletesRowsOlderThanKeepDays() throws Exception {
+  public void historyCleanupKeepsTheNewestRunsWhateverTheirAge() throws Exception {
     long now = System.currentTimeMillis();
-    long eightDaysAgo = now - TimeUnit.DAYS.toMillis(8);
-    long sixDaysAgo = now - TimeUnit.DAYS.toMillis(6);
-    long oldRun = SnowflakeIdGenerator.getMinSnowflakeId(eightDaysAgo);
-    long recentRun = SnowflakeIdGenerator.getMinSnowflakeId(sixDaysAgo);
-    insertRun(oldRun, TABLE_ID, "SUCCESS", 0, eightDaysAgo, null, "{}");
-    insertRun(recentRun, TABLE_ID, "SUCCESS", 0, sixDaysAgo, null, "{}");
+    long[] runIds = new long[4];
+    // 40, 30, 8 and 1 days old: before, all but the last went after 7 days
+    long[] ages = {40, 30, 8, 1};
+    for (int i = 0; i < ages.length; i++) {
+      long created = now - TimeUnit.DAYS.toMillis(ages[i]);
+      runIds[i] = SnowflakeIdGenerator.getMinSnowflakeId(created);
+      insertRun(runIds[i], TABLE_ID, "SUCCESS", 0, created, null, "{}");
+    }
+    insertRun(
+        SnowflakeIdGenerator.getMinSnowflakeId(now - TimeUnit.DAYS.toMillis(50)),
+        TABLE_ID + 1,
+        "SUCCESS",
+        0,
+        now - TimeUnit.DAYS.toMillis(50),
+        null,
+        "{}");
     TableService tableService = mock(TableService.class);
     when(tableService.contains(any())).thenReturn(true);
+
+    // keeps 3 per table: only the oldest run of the table goes
+    new OptimizingExpiringExecutor(tableService, 1, 3).execute(table(TABLE_ID));
+    List<Map<String, Object>> runs = runs(TABLE_ID);
+    Assert.assertEquals(3, runs.size());
+    Assert.assertTrue(
+        runs.stream().noneMatch(r -> ((Number) r.get("process_id")).longValue() == runIds[0]));
+
+    // with the real limit, old runs are kept
+    new OptimizingExpiringExecutor(tableService, 1).execute(table(TABLE_ID));
+    Assert.assertEquals(3, runs(TABLE_ID).size());
+    Assert.assertEquals("another table is not touched", 1, runs(TABLE_ID + 1).size());
+  }
+
+  private static TableRuntime table(long id) {
     TableRuntime table = mock(TableRuntime.class);
     when(table.getTableIdentifier())
-        .thenReturn(ServerTableIdentifier.of(TABLE_ID, "catalog", "db", "t", TableFormat.ICEBERG));
-
-    new OptimizingExpiringExecutor(tableService, 1).execute(table);
-
-    List<Map<String, Object>> runs = runs(TABLE_ID);
-    Assert.assertEquals(1, runs.size());
-    Assert.assertEquals(recentRun, ((Number) runs.get(0).get("process_id")).longValue());
+        .thenReturn(ServerTableIdentifier.of(id, "catalog", "db", "t", TableFormat.ICEBERG));
+    return table;
   }
 }

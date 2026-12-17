@@ -88,7 +88,10 @@ public class HealthHistoryStore extends PersistentBase {
           TableHealthHistoryMapper.class,
           mapper -> {
             mapper.deleteCheckedBefore(now - KEEP_MS);
-            mapper.deleteOverLimit(MAX_ROWS_PER_TABLE);
+            // ranks rows only for the tables over the limit, usually none
+            for (long overLimit : mapper.selectTablesOverLimit(MAX_ROWS_PER_TABLE)) {
+              mapper.deleteOverLimit(overLimit, MAX_ROWS_PER_TABLE);
+            }
           });
     }
   }
