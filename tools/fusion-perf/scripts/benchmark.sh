@@ -70,9 +70,22 @@ images() {
 # it is when Fusion is already up.
 up() {
   images
-  if [[ "$(docker inspect -f '{{.State.Status}}' fusion-test-ams 2>/dev/null)" != "running" ]]; then
+  if ! docker container inspect fusion-test-ams >/dev/null 2>&1; then
     TEST_OPTIMIZER_PARALLELISM="$PARALLELISM" "$STACK" up --core
+  elif [[ "$(docker inspect -f '{{.State.Status}}' fusion-test-ams)" != "running" ]]; then
+    # stopped, for example by a reboot: its database already has the group and the catalogs, so
+    # the bootstrap is not run again
+    docker start fusion-test-postgres fusion-test-minio fusion-test-ams
+    echo "Waiting for Fusion..."
+    for _ in $(seq 1 60); do
+      curl -sf "http://localhost:${TEST_FUSION_PORT:-11630}/api/ams/v1/versionInfo" >/dev/null && break
+      sleep 5
+    done
   fi
+  # the REST catalog's Postgres driver, from the perf module's classpath (classpath runs first)
+  BM_REST_JDBC_JAR="$(tr ":" "\n" <<< "$CLASSPATH_VALUE" | grep "/postgresql-[0-9.]*\.jar$" | head -1)"
+  [[ -n "$BM_REST_JDBC_JAR" ]] || die "no postgresql jar on the perf module's classpath"
+  export BM_REST_JDBC_JAR
   docker compose -f "$BM_COMPOSE" up -d
   local node
   for node in $(docker ps --filter "label=io.x-k8s.kind.cluster=fusion-test-cluster" --format "{{.Names}}"); do
@@ -124,8 +137,8 @@ prepare() {
   cp "$DBGEN_HOME/dists.dss" "$out/"
   # S0, then the update sets (lineitem.tbl.u<k>, among others)
   (cd "$out" && "$DBGEN_HOME/dbgen" -f -s "$sf" -T L && "$DBGEN_HOME/dbgen" -f -s "$sf" -U "$sets")
-  up
   CLASSPATH_VALUE="$(classpath)"
+  up
   bench prepare --dbgen-dir "$out" --sf "$sf" --sets "$sets"
 }
 
@@ -156,8 +169,8 @@ run() {
   mkdir -p "$RUN_DIR/logs"
   echo "Results in $RUN_DIR"
 
-  up 2>&1 | tee "$RUN_DIR/logs/stack-up.log"
   CLASSPATH_VALUE="$(classpath)"
+  up 2>&1 | tee "$RUN_DIR/logs/stack-up.log"
   local status=0
   bench "${overrides[@]}" run --run-dir "$RUN_DIR" --arms "$arms" 2>&1 \
     | tee "$RUN_DIR/logs/benchmark.log" || status=$?

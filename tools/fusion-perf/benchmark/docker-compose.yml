@@ -24,12 +24,36 @@
 name: fusion-bm
 
 services:
-  # Iceberg's REST catalog, its own state in a SQLite file kept in a volume
+  # The REST catalog's own state. Its own Postgres with a named volume, so `benchmark.sh down`
+  # keeps S0 registered; SQLite, the fixture's default, fails concurrent commits (SQLITE_BUSY).
+  rest-postgres:
+    image: postgres:15
+    container_name: fusion-bm-rest-postgres
+    networks:
+      fusion-test-net:
+    environment:
+      POSTGRES_USER: rest
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: rest
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "rest", "-d", "rest"]
+      interval: 3s
+      timeout: 10s
+      retries: 20
+    volumes:
+      - rest-data:/var/lib/postgresql/data
+
+  # Iceberg's REST catalog. The image has no Postgres driver: benchmark.sh mounts the perf
+  # module's ($BM_REST_JDBC_JAR) and the server starts with it on the classpath.
   iceberg-rest:
     image: apache/iceberg-rest-fixture:1.10.1
     container_name: fusion-bm-iceberg-rest
-    # the volume is created as root
-    user: root
+    depends_on:
+      rest-postgres:
+        condition: service_healthy
+    entrypoint:
+      ["java", "-cp", "iceberg-rest-adapter.jar:/opt/jdbc/postgresql.jar",
+       "org.apache.iceberg.rest.RESTCatalogServer"]
     networks:
       fusion-test-net:
         ipv4_address: 10.210.40.40
@@ -37,7 +61,9 @@ services:
       - "${BM_REST_PORT:-18181}:8181"
     environment:
       AWS_REGION: us-east-1
-      CATALOG_URI: jdbc:sqlite:file:/data/catalog.db
+      CATALOG_URI: jdbc:postgresql://rest-postgres:5432/rest
+      CATALOG_JDBC_USER: rest
+      CATALOG_JDBC_PASSWORD: password
       CATALOG_WAREHOUSE: s3://warehouse/pf-bm/
       CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
       CATALOG_S3_ENDPOINT: http://10.210.40.5:9000
@@ -46,7 +72,7 @@ services:
       CATALOG_S3_SECRET__ACCESS__KEY: password
       CATALOG_CLIENT_REGION: us-east-1
     volumes:
-      - rest-data:/data
+      - ${BM_REST_JDBC_JAR:-/dev/null}:/opt/jdbc/postgresql.jar:ro
 
   # Q1 of the Fusion arm
   spark-connect-fusion:
