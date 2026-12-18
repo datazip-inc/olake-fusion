@@ -102,7 +102,7 @@ enough CPU and memory for both arms' executors, both drivers, the two query engi
 | File | Content |
 | --- | --- |
 | `query-FUSION.csv`, `query-SPARK.csv` | `time` (Q1 start, UTC), `runtime` (ms), `compaction_time` (ms: the arm's compaction runs that ended by `time`, summed) |
-| `commits-FUSION.csv`, `commits-SPARK.csv` | One row per commit on the arm's table: `time` (UTC; a compaction's is the end of its run), `type` (Fusion: `ingestion`, `lite`, `medium`, `full`; Spark: `ingestion`, `rewrite_data_files`), `detail` (ingestion: set and rows updated; compaction: `SUCCESS` or `FAILED`). A compaction also has `start`, the `executors` that ran, `memory_bytes` (peak working set of driver and executors) and `cores` (requested by those executors) |
+| `commits-FUSION.csv`, `commits-SPARK.csv` | One row per commit on the arm's table: `time` (UTC; a compaction's is the end of its run), `type` (Fusion: `ingestion`, `lite`, `medium`, `full`; Spark: `ingestion`, `rewrite_data_files`), `detail` (ingestion: set and rows updated; compaction: `SUCCESS` or `FAILED`). A compaction also has `start`, the `executors` that ran, `memory_bytes` (peak working set of driver and executors) `cores` (requested by those executors) and `core_seconds` (each executor's requested cores times how long it ran during the run) |
 | `result.json` | Every setting of the run, its arms, start and end |
 | `logs/` | The benchmark's log, the stack's and the Spark pods' logs |
 
@@ -114,7 +114,9 @@ tools/fusion-perf/scripts/plot.py DIR/result/pf-bm/<YYYY-MM-DD>-<n>
 
 writes `report.html` into the run's directory: Q1 latency over time, both arms in one chart, then
 each arm in its own chart. Each commit of `commits-<ARM>.csv` is a cross under the line, one
-colour per type, with a dotted line up to the latency line at the commit's time. Zoom by
+colour per type, with a dotted line up to the latency line at the commit's time. A last chart
+has one point per compaction run at its commit time: `core_seconds` divided by its runtime, the
+vcores it held on average (`cores` for runs written before `core_seconds` existed). Zoom by
 dragging, double-click to reset, hover for details, click a legend entry to hide it. It needs
 Python 3 only and works on a run that is still going; the page loads plotly.js from its CDN.
 

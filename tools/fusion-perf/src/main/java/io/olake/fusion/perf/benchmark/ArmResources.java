@@ -55,6 +55,7 @@ final class ArmResources implements AutoCloseable {
   CommitRow row(String type, String detail, Instant start, Instant end) {
     Integer executors = null;
     Double cores = null;
+    Double coreSeconds = null;
     try {
       double requested = 0;
       for (ExecutorPods.Pod pod : executorPods.list()) {
@@ -63,7 +64,9 @@ final class ArmResources implements AutoCloseable {
           requested += pod.cores();
         }
       }
-      executors = ResourceUsage.of(executorPods.list(), start, end).executors();
+      ResourceUsage usage = ResourceUsage.of(executorPods.list(), start, end);
+      executors = usage.executors();
+      coreSeconds = usage.executorCoreSeconds();
       cores = requested;
     } catch (RuntimeException e) {
       LOG.warn("executors not read for {} to {}: {}", start, end, e.getMessage());
@@ -71,7 +74,8 @@ final class ArmResources implements AutoCloseable {
     // null when no sample falls in the run: one shorter than the sampling interval
     ResourceUsage.Memory runMemory = ResourceUsage.Memory.of(memory.samples(), start, end);
     Long memoryBytes = runMemory == null ? null : runMemory.totalPeak();
-    return CommitRow.compaction(type, detail, start, end, executors, memoryBytes, cores);
+    return CommitRow.compaction(
+        type, detail, start, end, executors, memoryBytes, cores, coreSeconds);
   }
 
   @Override
