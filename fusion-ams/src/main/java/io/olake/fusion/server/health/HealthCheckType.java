@@ -107,7 +107,10 @@ public enum HealthCheckType {
     }
   },
 
-  /** Equality deletes: the share of rows deleted. */
+  /**
+   * Equality deletes: the share of rows deleted. Global ones (delete files with no partition, every
+   * delete of an unpartitioned table) apply to every data file; the others only to their partition.
+   */
   EQUALITY_DELETES(
       0.01,
       0.05,
@@ -124,17 +127,32 @@ public enum HealthCheckType {
       return rowShare(c.getEqualityDeleteRecords(), c.getRecords());
     }
 
-    // 1.2 + 7.5 × r + 115 × r², r = share of rows deleted; 1 when there are none. Fitted to the
-    // health benchmark: within 7% of every measured point (0.5% → 1.24×, 5% → 1.86×,
-    // 20% → 7.30×); grows with the square of r, as each row is matched against the deleted keys
+    // 1.2 + 7.5 × r + 115 × g², 1 when there are none. r = share of rows deleted; g = share
+    // deleted by delete files with no partition, which every row of the table is matched against.
+    // Fitted to the health benchmark: global deletes (an unpartitioned table) within 7% of every
+    // point (0.5% → 1.24×, 5% → 1.86×, 20% → 7.30×); deletes within their partition grow only
+    // linearly, 1.2 + 7.5 × r within 2% (by year: 1% → 1.28×, 5% → 1.58×, 20% → 2.72×)
     @Override
     double formula(HealthCounts c, double value) {
-      return value == 0 ? 1 : 1.2 + 7.5 * value + 115 * value * value;
+      double global = rowShare(c.getGlobalEqualityDeleteRecords(), c.getRecords());
+      return value == 0 ? 1 : 1.2 + 7.5 * value + 115 * global * global;
     }
 
     @Override
     public String describeValue(HealthCheckResult check, TableHealth health, boolean detailed) {
-      return deletes("Equality deletes", check, health);
+      String text = deletes("Equality deletes", check, health);
+      HealthCounts c = health.getCounts();
+      if (!detailed || c.getGlobalEqualityDeleteFiles() == 0) {
+        return text;
+      }
+      // global: delete files with no partition, so every data file has to read them
+      return c.getGlobalEqualityDeleteFiles() == c.getEqualityDeleteFiles()
+          ? text + ", all global: every data file has to read them"
+          : String.format(
+              "%s; %s%% of rows (%d files) are global: every data file has to read them",
+              text,
+              pct(rowShare(c.getGlobalEqualityDeleteRecords(), c.getRecords())),
+              c.getGlobalEqualityDeleteFiles());
     }
   },
 

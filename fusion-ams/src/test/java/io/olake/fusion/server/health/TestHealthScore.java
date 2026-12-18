@@ -387,7 +387,8 @@ public class TestHealthScore {
       Assert.assertTrue(type + ": " + reason, reason.endsWith("."));
     }
     Assert.assertEquals(
-        "Equality deletes are 3% of rows (1 files); warning limit is 1%. Every query has to match"
+        "Equality deletes are 3% of rows (1 files), all global: every data file has to read them;"
+            + " warning limit is 1%. Every query has to match"
             + " rows against the deleted keys. Lite runs turn them into position deletes, which"
             + " cost far less.",
         reason(health, HealthCheckType.EQUALITY_DELETES));

@@ -45,6 +45,10 @@ public class HealthCounts {
   private long undersizedBytes;
   private long equalityDeleteFiles;
   private long equalityDeleteRecords;
+  // of those, delete files with no partition and their rows: global deletes, which every data
+  // file has to read
+  private long globalEqualityDeleteFiles;
+  private long globalEqualityDeleteRecords;
   private long positionDeleteFiles;
   private long positionDeleteRecords;
   // small and medium files that are the only data file in their partition: no run can merge them
@@ -70,6 +74,10 @@ public class HealthCounts {
     if (file.content() == FileContent.EQUALITY_DELETES) {
       equalityDeleteFiles += sign;
       equalityDeleteRecords += fileRecords;
+      if (file.partition() == null || file.partition().size() == 0) {
+        globalEqualityDeleteFiles += sign;
+        globalEqualityDeleteRecords += fileRecords;
+      }
     } else if (file.content() == FileContent.POSITION_DELETES) {
       positionDeleteFiles += sign;
       positionDeleteRecords += fileRecords;
@@ -115,6 +123,8 @@ public class HealthCounts {
         || undersizedBytes < 0
         || equalityDeleteFiles < 0
         || equalityDeleteRecords < 0
+        || globalEqualityDeleteFiles < 0
+        || globalEqualityDeleteRecords < 0
         || positionDeleteFiles < 0
         || positionDeleteRecords < 0
         || loneSmallFiles < 0
@@ -134,6 +144,8 @@ public class HealthCounts {
     copy.undersizedBytes = undersizedBytes;
     copy.equalityDeleteFiles = equalityDeleteFiles;
     copy.equalityDeleteRecords = equalityDeleteRecords;
+    copy.globalEqualityDeleteFiles = globalEqualityDeleteFiles;
+    copy.globalEqualityDeleteRecords = globalEqualityDeleteRecords;
     copy.positionDeleteFiles = positionDeleteFiles;
     copy.positionDeleteRecords = positionDeleteRecords;
     copy.expiredSnapshots = expiredSnapshots;
@@ -186,6 +198,14 @@ public class HealthCounts {
 
   public long getEqualityDeleteRecords() {
     return equalityDeleteRecords;
+  }
+
+  public long getGlobalEqualityDeleteFiles() {
+    return globalEqualityDeleteFiles;
+  }
+
+  public long getGlobalEqualityDeleteRecords() {
+    return globalEqualityDeleteRecords;
   }
 
   public long getPositionDeleteFiles() {
