@@ -99,14 +99,14 @@ public class TestDefaultTableRuntimeStore extends AMSManagerTestBase {
         .updateStatusCode(any -> 10086)
         .updateState(key1, any -> "value1")
         .updateTableConfig(any -> any.put("key", "conf"))
-        .updateTableSummary(any -> any.setHealthScore(100))
+        .updateTableSummary(any -> any.setTotalFileCount(100))
         .commit();
 
     Assert.assertEquals("group1", store.getGroupName());
     Assert.assertEquals(10086, store.getStatusCode());
     Assert.assertEquals("value1", store.getState(key1));
     Assert.assertEquals("conf", store.getTableConfig().get("key"));
-    Assert.assertEquals(100, meta.getTableSummary().getHealthScore());
+    Assert.assertEquals(100, meta.getTableSummary().getTotalFileCount());
   }
 
   @Test
@@ -133,7 +133,7 @@ public class TestDefaultTableRuntimeStore extends AMSManagerTestBase {
     Assert.assertEquals(0, store.getStatusCode());
     Assert.assertEquals("default1", store.getState(key1));
     Assert.assertFalse(store.getTableConfig().containsKey("key"));
-    Assert.assertEquals(-1, meta.getTableSummary().getHealthScore());
+    Assert.assertEquals(0, meta.getTableSummary().getTotalFileCount());
   }
 
   @Test
@@ -146,7 +146,7 @@ public class TestDefaultTableRuntimeStore extends AMSManagerTestBase {
         .updateStatusCode(any -> 10086)
         .updateState(key1, any -> "value1")
         .updateTableConfig(any -> any.put("key", "conf"))
-        .updateTableSummary(any -> any.setHealthScore(100))
+        .updateTableSummary(any -> any.setTotalFileCount(100))
         .updateGroup(
             any -> {
               Assert.assertEquals("group1", any);
@@ -176,8 +176,8 @@ public class TestDefaultTableRuntimeStore extends AMSManagerTestBase {
             })
         .updateTableSummary(
             any -> {
-              Assert.assertEquals(100, any.getHealthScore());
-              any.setHealthScore(1);
+              Assert.assertEquals(100, any.getTotalFileCount());
+              any.setTotalFileCount(1);
             })
         .commit();
     Assert.assertEquals("group2", store.getGroupName());
@@ -185,7 +185,7 @@ public class TestDefaultTableRuntimeStore extends AMSManagerTestBase {
     Assert.assertEquals("value2", store.getState(key1));
     Assert.assertEquals("value2", store.getState(key2));
     Assert.assertFalse(store.getTableConfig().containsKey("key"));
-    Assert.assertEquals(1, meta.getTableSummary().getHealthScore());
+    Assert.assertEquals(1, meta.getTableSummary().getTotalFileCount());
   }
 
   class Persistence extends PersistentBase {

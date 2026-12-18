@@ -94,8 +94,8 @@ public final class Contract {
 
     public static final String SIGNATURE_PARAM = "signature";
     public static final String CATALOGS = "/catalogs";
-    /** catalog, database. */
-    public static final String TABLES = "/catalogs/%s/databases/%s/tables";
+    /** catalog, search text (db.table), up to 500 rows. */
+    public static final String TABLES = "/tables?catalog=%s&search=%s&pageSize=500";
     /** catalog, database, table. */
     public static final String TABLE_DETAILS = "/tables/catalogs/%s/dbs/%s/tables/%s/details";
     /** catalog, database, table. */
@@ -140,6 +140,8 @@ public final class Contract {
     public static final String CATALOG_NAME = "catalogName";
     public static final String RESOURCE_GROUP = "resourceGroup";
     public static final String NAME = "name";
+    public static final String DB = "db";
+    public static final String TABLE = "table";
 
     // Optimizers.
     public static final String TOUCH_TIME = "touchTime";
@@ -161,9 +163,9 @@ public final class Contract {
     public static final String SNAPSHOT_ID = "snapshotId";
     public static final String COMMIT_TIME = "commitTime";
 
-    // Health score: table details and overview.
-    public static final String TABLE_SUMMARY = "tableSummary";
-    public static final String HEALTH_SCORE = "healthScore";
+    // Health section of the table details.
+    public static final String HEALTH = "health";
+    public static final String SCORE = "score";
 
     // Terminal.
     public static final String SQL = "sql";

@@ -91,6 +91,26 @@ public class TestIcebergTableCommit extends TableTestBase {
   }
 
   @Test
+  public void commitReturnsTheSnapshotItMade() throws OptimizingCommitException {
+    DataFile changeDataFile1 = getChangeDataFile();
+    addFile(changeDataFile1);
+    long before = mixedTable.currentSnapshot().snapshotId();
+    Snapshot committed =
+        execute(
+            new DataFile[] {changeDataFile1}, null, null, new DataFile[] {getBaseDataFile()}, null);
+    mixedTable.refresh();
+    Assert.assertNotNull(committed);
+    Assert.assertNotEquals(before, committed.snapshotId());
+    Assert.assertEquals(mixedTable.currentSnapshot().snapshotId(), committed.snapshotId());
+
+    // another writer commits next: the run's snapshot stays the one it made
+    addFile(getChangeDataFile());
+    mixedTable.refresh();
+    Assert.assertNotEquals(mixedTable.currentSnapshot().snapshotId(), committed.snapshotId());
+    Assert.assertEquals((Long) before, mixedTable.snapshot(committed.snapshotId()).parentId());
+  }
+
+  @Test
   public void test() throws OptimizingCommitException {
 
     // change:                     change:
@@ -272,7 +292,7 @@ public class TestIcebergTableCommit extends TableTestBase {
         .build();
   }
 
-  protected void execute(
+  protected Snapshot execute(
       DataFile[] rewriteData,
       DataFile[] rewritePos,
       ContentFile<?>[] deletes,
@@ -296,7 +316,7 @@ public class TestIcebergTableCommit extends TableTestBase {
                 .orElse(null),
             getFusionTable(),
             Collections.singletonList(taskRuntime));
-    commit.commit();
+    return commit.commit();
   }
 
   private RewriteFilesInput getRewriteInput(

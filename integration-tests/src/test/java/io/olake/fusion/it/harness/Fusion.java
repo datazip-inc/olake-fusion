@@ -257,10 +257,12 @@ public final class Fusion {
     return CATALOG_OF_NAMESPACE.getOrDefault(database, Names.CATALOG);
   }
 
+  /** The tables Fusion lists in {@code database}: the ones it has picked up from the catalog. */
   public Set<String> tables(String database) {
     String path = String.format(ApiPaths.TABLES, encode(catalogOf(database)), encode(database));
-    return Json.elements(get(path), path).stream()
-        .map(t -> Json.text(t, Fields.NAME))
+    return Json.array(get(path), Fields.LIST).stream()
+        .filter(t -> database.equals(Json.text(t, Fields.DB)))
+        .map(t -> Json.text(t, Fields.TABLE))
         .collect(Collectors.toSet());
   }
 
@@ -305,10 +307,11 @@ public final class Fusion {
     }
   }
 
-  /** Health score from the table details (table summary). */
+  /** Health score from the health section of the table details; -1 until the first check. */
   public long healthScore(String database, String table) {
     JsonNode details = get(String.format(ApiPaths.TABLE_DETAILS, (Object[]) ids(database, table)));
-    return Json.number(Json.required(details, Fields.TABLE_SUMMARY), Fields.HEALTH_SCORE);
+    JsonNode health = Json.required(details, Fields.HEALTH);
+    return Json.required(health, Fields.SCORE).isNull() ? -1 : Json.number(health, Fields.SCORE);
   }
 
   // Optimizing processes

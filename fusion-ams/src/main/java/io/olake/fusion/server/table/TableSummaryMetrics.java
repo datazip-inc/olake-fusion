@@ -27,6 +27,7 @@ import io.olake.fusion.metrics.Gauge;
 import io.olake.fusion.metrics.MetricDefine;
 import io.olake.fusion.metrics.MetricRegistry;
 import io.olake.fusion.optimizing.plan.AbstractOptimizingEvaluator;
+import io.olake.fusion.table.TableHealth;
 import org.apache.amoro.shade.guava32.com.google.common.collect.Lists;
 import org.apache.iceberg.Table;
 
@@ -133,6 +134,9 @@ public class TableSummaryMetrics extends AbstractTableMetrics {
 
   private long snapshots = 0L;
 
+  // score of the latest health check, -1 until the table is checked
+  private volatile long healthScore = -1L;
+
   public TableSummaryMetrics(ServerTableIdentifier identifier) {
     super(identifier);
   }
@@ -199,10 +203,7 @@ public class TableSummaryMetrics extends AbstractTableMetrics {
           (Gauge<Long>) () -> tableSummary.getEqualityDeleteFileRecords());
 
       // register health score metric
-      registerMetric(
-          registry,
-          TABLE_SUMMARY_HEALTH_SCORE,
-          (Gauge<Long>) () -> (long) tableSummary.getHealthScore());
+      registerMetric(registry, TABLE_SUMMARY_HEALTH_SCORE, (Gauge<Long>) () -> healthScore);
 
       // register snapshots number metric
       registerMetric(registry, TABLE_SUMMARY_SNAPSHOTS, (Gauge<Long>) () -> snapshots);
@@ -216,6 +217,11 @@ public class TableSummaryMetrics extends AbstractTableMetrics {
       return;
     }
     this.tableSummary = tableSummary;
+  }
+
+  /** Follows the latest health result; null leaves the score not calculated. */
+  public void refreshHealth(TableHealth health) {
+    healthScore = health == null ? -1L : health.getScore();
   }
 
   public void refreshSnapshots(Table table) {

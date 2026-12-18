@@ -22,10 +22,20 @@ package io.olake.fusion.table.descriptor;
 
 /** AMS server column info. */
 public class AMSColumnInfo {
+  // the Iceberg field id; null where it does not apply
+  Integer fieldId;
   String field;
   String type;
   boolean required;
   String comment;
+
+  public Integer getFieldId() {
+    return fieldId;
+  }
+
+  public void setFieldId(Integer fieldId) {
+    this.fieldId = fieldId;
+  }
 
   public String getField() {
     return field;
@@ -69,10 +79,16 @@ public class AMSColumnInfo {
   }
 
   public static class Builder {
+    Integer fieldId;
     String field;
     String type;
     boolean required;
     String comment;
+
+    public Builder fieldId(Integer fieldId) {
+      this.fieldId = fieldId;
+      return this;
+    }
 
     public Builder field(String field) {
       this.field = field;
@@ -95,7 +111,9 @@ public class AMSColumnInfo {
     }
 
     public AMSColumnInfo build() {
-      return new AMSColumnInfo(field, type, required, comment);
+      AMSColumnInfo info = new AMSColumnInfo(field, type, required, comment);
+      info.setFieldId(fieldId);
+      return info;
     }
   }
 }
