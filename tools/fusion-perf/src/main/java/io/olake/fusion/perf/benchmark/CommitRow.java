@@ -26,11 +26,11 @@ import java.time.Instant;
  * One commit on an arm's table: an ingestion (one CDC set) or a compaction run (Fusion's Lite,
  * Medium or Full, or Spark's rewrite_data_files). A compaction carries when it started, the
  * executors that ran during it, the peak memory working set of its driver and executors together,
- * and the cores those executors requested; an ingestion leaves them empty, as is a resource that
- * could not be read.
+ * the cores those executors requested, and their requested core-seconds during the run; an
+ * ingestion leaves them empty, as is a resource that could not be read.
  */
 final class CommitRow {
-  static final String HEADER = "time,type,detail,start,executors,memory_bytes,cores";
+  static final String HEADER = "time,type,detail,start,executors,memory_bytes,cores,core_seconds";
   static final String INGESTION = "ingestion";
 
   /** When the commit happened: the ingestion's snapshot, or the end of the compaction run. */
@@ -44,6 +44,8 @@ final class CommitRow {
   final Integer executors;
   final Long memoryBytes;
   final Double cores;
+  /** Each executor's requested cores times how long it ran during the run. */
+  final Double coreSeconds;
 
   private CommitRow(
       Instant time,
@@ -52,7 +54,8 @@ final class CommitRow {
       Instant start,
       Integer executors,
       Long memoryBytes,
-      Double cores) {
+      Double cores,
+      Double coreSeconds) {
     this.time = time;
     this.type = type;
     this.detail = detail;
@@ -60,6 +63,7 @@ final class CommitRow {
     this.executors = executors;
     this.memoryBytes = memoryBytes;
     this.cores = cores;
+    this.coreSeconds = coreSeconds;
   }
 
   static CommitRow ingestion(Instant time, int set, int rowsUpdated) {
@@ -67,6 +71,7 @@ final class CommitRow {
         time,
         INGESTION,
         "set " + set + "; " + rowsUpdated + " rows updated",
+        null,
         null,
         null,
         null,
@@ -80,8 +85,9 @@ final class CommitRow {
       Instant end,
       Integer executors,
       Long memoryBytes,
-      Double cores) {
-    return new CommitRow(end, type, detail, start, executors, memoryBytes, cores);
+      Double cores,
+      Double coreSeconds) {
+    return new CommitRow(end, type, detail, start, executors, memoryBytes, cores, coreSeconds);
   }
 
   String csv() {
@@ -93,7 +99,8 @@ final class CommitRow {
         text(start),
         text(executors),
         text(memoryBytes),
-        text(cores));
+        text(cores),
+        text(coreSeconds));
   }
 
   private static String text(Object value) {

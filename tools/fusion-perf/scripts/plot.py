@@ -26,7 +26,9 @@ The page has the two arms in one chart, then each arm in its own chart. A latenc
 arm's queries (query-<ARM>.csv: start time, runtime). Each commit of commits-<ARM>.csv is a cross
 in a strip under the line, one colour per type (ingestion, lite, medium, full,
 rewrite_data_files), with a dotted line up to the latency line at the commit's time, interpolated
-between the queries around it.
+between the queries around it. A last chart has one point per compaction run at its commit time:
+its requested vcore-seconds divided by its runtime, the vcores it held on average. Runs written
+before core_seconds existed use cores instead.
 
 Zoom by dragging, double-click to reset, hover for details, click a legend entry to hide it.
 Needs Python 3 only; the page loads plotly.js from its CDN.
@@ -87,6 +89,37 @@ def commits(run, arm):
     return out
 
 
+def vcores(run, arm):
+    """Per compaction type: (commit time ms, vcore-seconds / runtime, hover text), in file order."""
+    out = {}
+    for r in rows(run / f"commits-{arm}.csv"):
+        if not r["start"]:
+            continue
+        t = parse_time(r["time"])
+        seconds = (t - parse_time(r["start"])) / 1000
+        if r.get("core_seconds") and seconds > 0:
+            y = float(r["core_seconds"]) / seconds
+            text = f"{r['core_seconds']} vcore-s in {seconds:.1f} s"
+        elif r["cores"]:
+            y = float(r["cores"])
+            text = f"cores {r['cores']} (no core_seconds), {seconds:.1f} s"
+        else:
+            continue
+        out.setdefault(r["type"], []).append((t, y, f"{r['type']} {r['detail']}: {text}"))
+    return out
+
+
+def vcore_traces(arm, by_type):
+    return [{
+        "type": "scatter", "mode": "markers", "name": f"{arm} {kind}",
+        "x": [iso(t) for t, _, _ in marks], "y": [y for _, y, _ in marks],
+        "text": [text for _, _, text in marks],
+        "marker": {"symbol": "circle" if arm == "FUSION" else "diamond", "size": 9,
+                   "color": TYPE_COLOURS[arm].get(kind, OTHER_COLOUR)},
+        "hovertemplate": "%{x}<br>%{y:.2f} vcores<br>%{text}<extra>" + arm + "</extra>",
+    } for kind, marks in by_type.items()]
+
+
 def mib(value):
     return f"{int(value) / 2**20:.0f} MiB" if value else "-"
 
@@ -144,6 +177,8 @@ def main():
     if len(sys.argv) != 2:
         sys.exit("usage: plot.py <run-dir>")
     run = Path(sys.argv[1])
+    if not run.is_dir():
+        sys.exit(f"no run directory {run}")
     data = {arm: (queries(run, arm), commits(run, arm)) for arm in ARMS}
     top = max([y for points, _ in data.values() for _, y, _ in points] or [1])
     # strips under zero: one row per arm in the combined chart
@@ -166,6 +201,12 @@ def main():
         "xaxis": {"title": "time (UTC)"}, "yaxis": dict(axis, domain=[0.55, 1]),
         "yaxis2": dict(axis, domain=[0, 0.45]), "xaxis2": {"matches": "x"},
     }
+    vcore = [trace for arm in ARMS for trace in vcore_traces(arm, vcores(run, arm))]
+    vcore_layout = {
+        "title": "Compaction vcore-seconds / runtime (FUSION circles, SPARK diamonds)",
+        "xaxis": {"title": "time (UTC)"}, "yaxis": {"title": "vcores", "rangemode": "tozero"},
+        "hovermode": "closest", "height": 500,
+    }
     page = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>pf-bm {run.name}</title>
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script></head>
@@ -173,10 +214,11 @@ def main():
 <h2>pf-bm run {run.name}</h2>
 <p>Drag to zoom, double-click to reset, click a legend entry to hide it. Crosses are commits;
 the dotted line joins each to the latency line at its time.</p>
-<div id="combined"></div><div id="stacked"></div>
+<div id="combined"></div><div id="stacked"></div><div id="vcores"></div>
 <script>
 Plotly.newPlot("combined", {json.dumps(combined)}, {json.dumps(combined_layout)});
 Plotly.newPlot("stacked", {json.dumps(stacked)}, {json.dumps(stacked_layout)});
+Plotly.newPlot("vcores", {json.dumps(vcore)}, {json.dumps(vcore_layout)});
 </script></body></html>
 """
     out = run / "report.html"
