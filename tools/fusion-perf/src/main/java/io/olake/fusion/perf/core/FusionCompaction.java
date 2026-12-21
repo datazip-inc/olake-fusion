@@ -223,6 +223,15 @@ public final class FusionCompaction {
               run.processId());
         }
         usage = usage.withMemory(memory);
+        Double executorCpu = ResourceUsage.executorCpuSeconds(samples, start, finish);
+        if (executorCpu == null) {
+          LOG.warn(
+              "{}: {} run {}: executor CPU not measured: no sample during the run",
+              table.name(),
+              type,
+              run.processId());
+        }
+        usage = usage.withExecutorCpu(executorCpu);
       }
       DriverPod.Reading before = null;
       for (DriverPod.Reading reading : driverBefore) {

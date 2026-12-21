@@ -171,6 +171,11 @@ jobs:
           regression.type=$PERF_TYPE
           EOF
 
+      # The hardware and the S3 read speed before and after the test, so slow runs can be told
+      # apart by machine or by network.
+      - name: Describe the machine
+        run: tools/fusion-perf/scripts/describe_machine.sh before "$OUT/machine.txt"
+
       # bootstrap.sh registers olake_iceberg on S3 with these credentials (S3_WAREHOUSE set). Spark
       # Connect reads S3 with the tool's credentials, which the tool sets on its own session.
       - name: Start the core stack
@@ -225,6 +230,14 @@ jobs:
           java --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
             -cp "tools/fusion-perf/target/classes:$(cat tools/fusion-perf/target/classpath.txt)" \
             io.olake.fusion.perf.regression.Main "${args[@]}"
+
+      - name: Describe the machine after the test
+        if: always()
+        run: |
+          tools/fusion-perf/scripts/describe_machine.sh after "$OUT/machine.txt"
+          mkdir -p "$OUT/results"
+          cp "$OUT/machine.txt" "$OUT/results/machine.txt"
+          printf '### Machine\n\n```\n%s\n```\n' "$(cat "$OUT/machine.txt")" >> "$GITHUB_STEP_SUMMARY"
 
       # The AWS credentials are catalog properties in Fusion; the results artifact is readable by
       # anyone who can read the repository, so they are cut out of every collected file.

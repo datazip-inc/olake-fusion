@@ -40,26 +40,32 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Samples the memory working set of the Spark optimizer's running driver and executor containers at
- * a fixed interval, from the kubelet's cAdvisor metrics of every node they run on. A sample that
- * cannot be read is skipped. Samples are moments: a spike between two of them, such as the one that
- * gets an executor OOMKilled, is not seen.
+ * Samples the memory working set of the Spark optimizer's running driver and executor containers,
+ * and the executors' CPU-seconds counters, at a fixed interval, from the kubelet's cAdvisor metrics
+ * of every node they run on. A sample that cannot be read is skipped. Samples are moments: a spike
+ * between two of them, such as the one that gets an executor OOMKilled, is not seen.
  */
 public final class MemorySampler {
   private static final Logger LOG = LoggerFactory.getLogger(MemorySampler.class);
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private static final String EXECUTOR_CONTAINER = "spark-kubernetes-executor";
 
-  /** The containers' working sets at one moment. */
+  /** The containers' working sets, and the executors' CPU counters, at one moment. */
   public static final class Sample {
     private final Instant at;
     private final Long driverBytes;
     private final Map<String, Long> executorBytes;
+    private final Map<String, Double> executorCpuSeconds;
 
-    Sample(Instant at, Long driverBytes, Map<String, Long> executorBytes) {
+    Sample(
+        Instant at,
+        Long driverBytes,
+        Map<String, Long> executorBytes,
+        Map<String, Double> executorCpuSeconds) {
       this.at = at;
       this.driverBytes = driverBytes;
       this.executorBytes = Collections.unmodifiableMap(executorBytes);
+      this.executorCpuSeconds = Collections.unmodifiableMap(executorCpuSeconds);
     }
 
     public Instant at() {
@@ -74,6 +80,11 @@ public final class MemorySampler {
     /** Each running executor pod's working set, by pod name. */
     public Map<String, Long> executorBytes() {
       return executorBytes;
+    }
+
+    /** Each running executor pod's CPU-seconds since its container started, by pod name. */
+    public Map<String, Double> executorCpuSeconds() {
+      return executorCpuSeconds;
     }
   }
 
@@ -159,22 +170,28 @@ public final class MemorySampler {
     }
     Long driver = null;
     Map<String, Long> executors = new HashMap<>();
+    Map<String, Double> executorCpu = new HashMap<>();
     for (String node : nodes) {
       Map<String, Cadvisor.Usage> usage =
           Cadvisor.parse(Cadvisor.read(kubectl, node), containerByPod);
       for (Map.Entry<String, Cadvisor.Usage> entry : usage.entrySet()) {
+        boolean isDriver = "driver".equals(roleByPod.get(entry.getKey()));
+        Double cpu = entry.getValue().cpuSeconds();
+        if (!isDriver && cpu != null) {
+          executorCpu.put(entry.getKey(), cpu);
+        }
         Long bytes = entry.getValue().workingSetBytes();
         if (bytes == null) {
           continue;
         }
-        if ("driver".equals(roleByPod.get(entry.getKey()))) {
+        if (isDriver) {
           driver = driver == null ? bytes : driver + bytes;
         } else {
           executors.put(entry.getKey(), bytes);
         }
       }
     }
-    return new Sample(at, driver, executors);
+    return new Sample(at, driver, executors, executorCpu);
   }
 
   private static JsonNode items(String json) {
