@@ -28,11 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.fail;
 
-import io.olake.fusion.it.harness.Await;
 import io.olake.fusion.it.harness.Fusion;
 import io.olake.fusion.it.harness.Kube;
 import io.olake.fusion.it.harness.SparkTable;
-import io.olake.fusion.it.harness.SparkTable.FileInfo;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
@@ -41,11 +39,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.Isolated;
 
-import java.time.Duration;
-import java.util.List;
 import java.util.Set;
-import java.util.TreeSet;
-import java.util.stream.Collectors;
 
 /**
  * An OLake sync commits while a compaction of the same table runs, so both start from the same
@@ -114,20 +108,10 @@ class ConcurrentIngestionIT extends ItBase {
       Kube.cordonNodes();
       try {
         Kube.deletePodsNow(Kube.EXECUTOR_PODS);
-        setCrons(t, type);
-        running =
-            fusion.awaitProcess(
-                t.namespace(),
-                t.name(),
-                known,
-                PROCESS_TIMEOUT,
-                p -> RUNNING.equals(p.status()) || p.terminal());
-        if (running.terminal()) {
-          fail("setup error: the " + type + " ended before the sync: " + running);
-        }
+        running = startAndAwaitRunning(t, type, known);
         String planned = t.currentSnapshotId();
-        Set<String> equalityBefore = paths(t, SparkTable.EQUALITY_DELETES);
-        Set<String> positionBefore = paths(t, SparkTable.POSITION_DELETES);
+        Set<String> equalityBefore = filePaths(t, SparkTable.EQUALITY_DELETES);
+        Set<String> positionBefore = filePaths(t, SparkTable.POSITION_DELETES);
 
         t.cdc();
 
@@ -135,12 +119,12 @@ class ConcurrentIngestionIT extends ItBase {
         if (planned.equals(synced)) {
           fail("setup error: the sync committed no snapshot");
         }
-        syncDeletes = paths(t, SparkTable.EQUALITY_DELETES);
+        syncDeletes = filePaths(t, SparkTable.EQUALITY_DELETES);
         syncDeletes.removeAll(equalityBefore);
         if (syncDeletes.isEmpty()) {
           fail("setup error: the sync added no equality delete: " + t.files());
         }
-        if (!positionBefore.equals(paths(t, SparkTable.POSITION_DELETES))) {
+        if (!positionBefore.equals(filePaths(t, SparkTable.POSITION_DELETES))) {
           fail("setup error: the sync added position deletes: " + t.files());
         }
         Fusion.Process stillRunning =
@@ -167,27 +151,12 @@ class ConcurrentIngestionIT extends ItBase {
     Report.process(run);
 
     assertProcess(run, type, SUCCESS);
-    Await.until(
-        "Spark sees Fusion's newest snapshot of " + t.ident(),
-        Duration.ofMinutes(2),
-        () ->
-            List.of(
-                String.valueOf(t.currentSnapshotId()),
-                String.valueOf(fusion.latestSnapshotId(t.namespace(), t.name()))),
-        ids -> ids.get(0).equals(ids.get(1)));
+    awaitSparkSeesLatest(t);
     assertNotEquals(synced, t.currentSnapshotId(), "the " + type + " committed over the sync");
     assertEquals(
         syncDeletes,
-        paths(t, SparkTable.EQUALITY_DELETES),
+        filePaths(t, SparkTable.EQUALITY_DELETES),
         "equality deletes left: the sync's, newer than the planned snapshot");
     assertRows(t);
-  }
-
-  /** Paths of the live files of {@code content}. */
-  private static Set<String> paths(TestTable t, int content) {
-    return t.files().stream()
-        .filter(f -> f.content() == content)
-        .map(FileInfo::path)
-        .collect(Collectors.toCollection(TreeSet::new));
   }
 }

@@ -22,12 +22,10 @@ package io.olake.fusion.it;
 
 import static io.olake.fusion.it.Contract.OptimizingType.FULL;
 import static io.olake.fusion.it.Contract.ProcessStatus.FAILED;
-import static io.olake.fusion.it.Contract.ProcessStatus.RUNNING;
 import static io.olake.fusion.it.Contract.ProcessStatus.SUCCESS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.olake.fusion.it.Contract.Fields;
@@ -87,28 +85,16 @@ class OptimizerRecoveryIT extends ItBase {
     JsonNode killed = onlyLiveOptimizer();
     String killedToken = Json.text(killed, Fields.TOKEN);
 
-    // Timing trick, not part of the scenario: the kill must land while the FULL's task runs. A warm
-    // executor rewrites a table this small in well under a second (about 90 ms on the Docker
-    // stack), faster than the 3 s poll can see the process RUNNING, so the FULL would end before
-    // the kill. Without executors the optimizer holds the task until Kubernetes starts a new
-    // executor, which takes several seconds: the window in which the kill lands.
+    // Timing trick, not part of the scenario: the kill must land while the FULL's task runs, so
+    // the executors are deleted to hold it (see startAndAwaitRunning). The nodes stay schedulable:
+    // the recreated optimizer pod must start.
     Kube.deletePodsNow(Kube.EXECUTOR_PODS);
 
     Set<String> known = fusion.processIds(t.namespace(), t.name());
-    setCrons(t, FULL);
     Fusion.Process run;
     JsonNode recreated;
     try {
-      Fusion.Process running =
-          fusion.awaitProcess(
-              t.namespace(),
-              t.name(),
-              known,
-              PROCESS_TIMEOUT,
-              p -> RUNNING.equals(p.status()) || p.terminal());
-      if (running.terminal()) {
-        fail("setup error: the FULL ended before the optimizer could be killed: " + running);
-      }
+      Fusion.Process running = startAndAwaitRunning(t, FULL, known);
       Kube.deletePodsNow(Kube.OPTIMIZER_PODS);
       recreated =
           Await.until(
@@ -171,28 +157,21 @@ class OptimizerRecoveryIT extends ItBase {
     onlyLiveOptimizer();
 
     // Timing trick, not part of the scenario: the memory must be cut while the FULL's task runs, so
-    // the optimizer goes down with work in flight that the recovered one has to finish. A warm
-    // executor rewrites a table this small in well under a second (about 90 ms on the Docker
-    // stack), faster than the 3 s poll can see the process RUNNING, so the FULL would end before
-    // the memory is cut. Without executors the optimizer holds the task until Kubernetes starts a
-    // new executor, which takes several seconds: the window in which the memory is cut.
+    // the optimizer goes down with work in flight that the recovered one has to finish. The
+    // executors are deleted to hold the task (see startAndAwaitRunning). The nodes stay
+    // schedulable: the rollout's pod must start to be killed for memory.
     Kube.deletePodsNow(Kube.EXECUTOR_PODS);
 
     Set<String> known = fusion.processIds(t.namespace(), t.name());
-    setCrons(t, FULL);
     Fusion.Process run;
     long restoredAt;
+    boolean cut = false;
     boolean restored = false;
     try {
-      Fusion.Process running =
-          fusion.awaitProcess(
-              t.namespace(),
-              t.name(),
-              known,
-              PROCESS_TIMEOUT,
-              p -> RUNNING.equals(p.status()) || p.terminal());
+      Fusion.Process running = startAndAwaitRunning(t, FULL, known);
 
       Kube.setMemory(Kube.OPTIMIZER_DEPLOYMENT, Env.OOM_MEMORY_LIMIT);
+      cut = true;
       Await.until(
           "the optimizer is killed for memory (OOMKilled) with a limit of "
               + Env.OOM_MEMORY_LIMIT
@@ -219,7 +198,9 @@ class OptimizerRecoveryIT extends ItBase {
               p -> p.id().equals(running.id()) && p.terminal());
     } finally {
       setCrons(t);
-      if (!restored) {
+      // Only a memory cut this test made is undone: rolling back otherwise would hide the real
+      // error, or on a reused stack roll back to an earlier run's cut.
+      if (cut && !restored) {
         Kube.rolloutUndo(Kube.OPTIMIZER_DEPLOYMENT);
         Kube.rolloutStatus(Kube.OPTIMIZER_DEPLOYMENT);
       }
@@ -276,14 +257,7 @@ class OptimizerRecoveryIT extends ItBase {
    */
   private static void assertNoPartialCommit(TestTable t, Fusion.Process run, String before) {
     if (SUCCESS.equals(run.status())) {
-      Await.until(
-          "Spark sees Fusion's newest snapshot of " + t.ident(),
-          Duration.ofMinutes(2),
-          () ->
-              List.of(
-                  String.valueOf(t.currentSnapshotId()),
-                  String.valueOf(fusion.latestSnapshotId(t.namespace(), t.name()))),
-          ids -> ids.get(0).equals(ids.get(1)));
+      awaitSparkSeesLatest(t);
       assertNotEquals(before, t.currentSnapshotId(), "the FULL committed a snapshot");
     } else {
       assertEquals(before, t.currentSnapshotId(), "a FAILED process commits nothing");

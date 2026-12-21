@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import io.olake.fusion.it.Contract.Catalog;
 import io.olake.fusion.it.Contract.Names;
+import io.olake.fusion.it.Contract.ProcessStatus;
 import io.olake.fusion.it.Contract.TableProps;
 import io.olake.fusion.it.harness.Await;
 import io.olake.fusion.it.harness.Env;
@@ -316,6 +317,12 @@ abstract class ItBase {
         assertEquals(onlyType, process.type(), "only " + onlyType + " may run, got " + all);
       }
     }
+    awaitSparkSeesLatest(t);
+    return run;
+  }
+
+  /** Waits until Spark reads the snapshot Fusion reports as the table's newest. */
+  static void awaitSparkSeesLatest(TestTable t) {
     Await.until(
         "Spark sees Fusion's newest snapshot of " + t.ident(),
         Duration.ofMinutes(2),
@@ -324,7 +331,6 @@ abstract class ItBase {
                 String.valueOf(t.currentSnapshotId()),
                 String.valueOf(fusion.latestSnapshotId(t.namespace(), t.name()))),
         ids -> ids.get(0).equals(ids.get(1)));
-    return run;
   }
 
   /**
@@ -343,6 +349,30 @@ abstract class ItBase {
     } finally {
       setCrons(t);
     }
+  }
+
+  /**
+   * Sets the cron of {@code type} to every minute and waits until the new process is RUNNING. A
+   * process that ends first is a setup error. The caller sets the crons back to Never.
+   *
+   * <p>A warm executor rewrites a test table in well under a second, faster than the 3 s poll can
+   * see the process RUNNING, so the caller must hold the task first: with the executors deleted,
+   * the optimizer holds it until Kubernetes starts a new executor, which takes several seconds;
+   * with every node also cordoned, until the nodes are uncordoned.
+   */
+  static Fusion.Process startAndAwaitRunning(TestTable t, String type, Set<String> known) {
+    setCrons(t, type);
+    Fusion.Process running =
+        fusion.awaitProcess(
+            t.namespace(),
+            t.name(),
+            known,
+            PROCESS_TIMEOUT,
+            p -> ProcessStatus.RUNNING.equals(p.status()) || p.terminal());
+    if (running.terminal()) {
+      fail("setup error: the " + type + " ended before it was seen RUNNING: " + running);
+    }
+    return running;
   }
 
   /**
@@ -493,7 +523,15 @@ abstract class ItBase {
 
   /** Paths of every live data file. */
   static Set<String> dataFilePaths(TestTable t) {
-    return dataFilePaths(t, size -> true);
+    return filePaths(t, SparkTable.DATA);
+  }
+
+  /** Paths of the live files of {@code content}. */
+  static Set<String> filePaths(TestTable t, int content) {
+    return t.files().stream()
+        .filter(f -> f.content() == content)
+        .map(FileInfo::path)
+        .collect(Collectors.toCollection(TreeSet::new));
   }
 
   /** Setup precondition: the table holds at least {@code least} fragments; returns them. */
