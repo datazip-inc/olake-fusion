@@ -29,6 +29,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -54,12 +56,14 @@ public final class SparkTable {
     private final String path;
     private final int content;
     private final long size;
+    private final long records;
     private final String partition;
 
-    FileInfo(String path, int content, long size, String partition) {
+    FileInfo(String path, int content, long size, long records, String partition) {
       this.path = path;
       this.content = content;
       this.size = size;
+      this.records = records;
       this.partition = partition;
     }
 
@@ -73,6 +77,11 @@ public final class SparkTable {
 
     public long size() {
       return size;
+    }
+
+    /** Rows in the file: data rows, or deleted rows for a delete file. */
+    public long records() {
+      return records;
     }
 
     /**
@@ -91,6 +100,8 @@ public final class SparkTable {
           + content
           + ", size="
           + size
+          + ", records="
+          + records
           + ", partition="
           + partition
           + "]";
@@ -172,14 +183,32 @@ public final class SparkTable {
     String partition = partitioned ? "to_json(partition)" : "CAST(NULL AS STRING)";
     for (Row row :
         sql(
-            "SELECT file_path, content, file_size_in_bytes, "
+            "SELECT file_path, content, file_size_in_bytes, record_count, "
                 + partition
                 + " FROM "
                 + ident()
                 + ".files")) {
-      files.add(new FileInfo(row.getString(0), row.getInt(1), row.getLong(2), row.getString(3)));
+      files.add(
+          new FileInfo(
+              row.getString(0), row.getInt(1), row.getLong(2), row.getLong(3), row.getString(4)));
     }
     return files;
+  }
+
+  /**
+   * Rows deleted by the live position deletes of the current snapshot, by the path of the data file
+   * they delete from.
+   */
+  public Map<String, Long> positionDeletedRows() {
+    Map<String, Long> deleted = new TreeMap<>();
+    for (Row row :
+        sql(
+            "SELECT file_path, COUNT(*) FROM "
+                + ident()
+                + ".position_deletes GROUP BY file_path")) {
+      deleted.put(row.getString(0), row.getLong(1));
+    }
+    return deleted;
   }
 
   /**

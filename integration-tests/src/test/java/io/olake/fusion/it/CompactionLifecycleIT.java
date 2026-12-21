@@ -27,7 +27,10 @@ import static io.olake.fusion.it.Contract.ProcessStatus.SUCCESS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
+import io.olake.fusion.it.Contract.TableProps;
+import io.olake.fusion.it.harness.SparkTable.FileInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -38,6 +41,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -93,8 +97,9 @@ class CompactionLifecycleIT extends ItBase {
 
   /**
    * OLake writes an equality delete for a CDC round. A MINOR converts it to position deletes: no
-   * equality delete is left, position deletes are, and the data files are untouched, because Fusion
-   * converts the deletes of a segment file instead of rewriting the file.
+   * equality delete is left, position deletes are, and every data file keeps its path, because
+   * Fusion converts the deletes of a segment file instead of rewriting the file, and leaves a
+   * segment file without deletes (the CDC round's) alone.
    */
   @Test
   @Order(1)
@@ -105,7 +110,7 @@ class CompactionLifecycleIT extends ItBase {
     useSegmentSizedFiles(table);
     requireEqualityDeletes(table, 1);
     ingested = table.currentSnapshotId();
-    long dataFiles = dataFiles(table);
+    Set<String> dataFiles = dataFilePaths(table);
 
     assertProcess(optimize(table, MINOR), MINOR, SUCCESS);
 
@@ -113,32 +118,49 @@ class CompactionLifecycleIT extends ItBase {
     assertTrue(
         positionDeletes(table) > 0,
         "the equality deletes became position deletes: " + table.files());
-    assertEquals(
-        dataFiles,
-        dataFiles(table),
-        "MINOR converts the deletes, it does not rewrite the data files");
+    assertKept(table, dataFiles, "data files (a MINOR converts their deletes)");
     assertRows(table);
   }
 
-  /** A MAJOR merges the position deletes the MINOR left into the data files: no delete is left. */
+  /**
+   * A MAJOR merges the position deletes the MINOR left into the data files: no delete is left. The
+   * seed data file, with more than {@code self-optimizing.major.trigger.duplicate-ratio} of its
+   * rows deleted, is rewritten; the CDC round's data file, well-sized and without deletes, is left
+   * alone.
+   */
   @Test
   @Order(2)
   void majorMergesPositionDeletesIntoTheDataFiles() {
     assertNotNull(table, "the MINOR step must run first");
-    assertTrue(
-        positionDeletes(table) > 0,
-        "setup error: the MINOR step must leave position deletes to merge");
+    Map<String, Long> deleted = table.positionDeletedRows();
+    if (deleted.isEmpty()) {
+      fail("setup error: the MINOR step must leave position deletes to merge: " + table.files());
+    }
+    for (FileInfo file : table.files()) {
+      Long rows = deleted.get(file.path());
+      if (rows != null && rows <= file.records() * TableProps.DEFAULT_DUPLICATE_RATIO) {
+        fail("setup error: " + rows + " deleted rows are not above the duplicate ratio of " + file);
+      }
+    }
+    Set<String> clean = dataFilePaths(table);
+    clean.removeAll(deleted.keySet());
+    if (clean.isEmpty()) {
+      fail("setup error: expected a data file without deletes: " + table.files());
+    }
 
     assertProcess(optimize(table, MAJOR), MAJOR, SUCCESS);
 
     assertNoDeleteFiles(table);
+    assertRewritten(table, deleted.keySet(), "data files with position deletes");
+    assertKept(table, clean, "well-sized data files without deletes");
     assertRows(table);
   }
 
   /**
    * A FULL clears the equality deletes on its own, without a MINOR and a MAJOR before it: the table
    * is rolled back to the snapshot OLake ingested, where they are still there, and the FULL leaves
-   * no delete file at all.
+   * no delete file at all. It rewrites every data file ({@code self-optimizing.full.rewrite-all-
+   * files}), the CDC round's too, which is well-sized and has no deletes.
    */
   @Test
   @Order(3)
@@ -146,10 +168,12 @@ class CompactionLifecycleIT extends ItBase {
     assertNotNull(ingested, "the MINOR step must run first");
     table.rollbackTo(ingested);
     requireEqualityDeletes(table, 1);
+    Set<String> dataFiles = dataFilePaths(table);
 
     assertProcess(optimize(table, FULL), FULL, SUCCESS);
 
     assertNoDeleteFiles(table);
+    assertRewritten(table, dataFiles, "data files");
     assertRows(table);
   }
 
@@ -189,7 +213,7 @@ class CompactionLifecycleIT extends ItBase {
     partitioned.report();
     partitioned.cdc();
     requireEqualityDeletes(partitioned, 1);
-    Set<String> fragments = fragments(partitioned);
+    Set<String> fragments = requireFragments(partitioned, 1);
     long before = dataFiles(partitioned);
 
     assertProcess(optimize(partitioned, MAJOR), MAJOR, SUCCESS);
@@ -200,7 +224,10 @@ class CompactionLifecycleIT extends ItBase {
     assertDataFilesAtMost(partitioned, before);
   }
 
-  /** A FULL on the partitioned table, after another CDC round: no delete file is left. */
+  /**
+   * A FULL on the partitioned table, after another CDC round: no delete file is left, every data
+   * file was rewritten, and each partition holds at most one file below the minimum target size.
+   */
   @Test
   @Order(6)
   void fullOnAPartitionedTableClearsEveryDelete() {
@@ -208,16 +235,17 @@ class CompactionLifecycleIT extends ItBase {
     partitioned.report();
     partitioned.cdc();
     requireEqualityDeletes(partitioned, 1);
-    Set<String> small = fragments(partitioned);
-    small.addAll(undersized(partitioned));
-    long before = dataFiles(partitioned);
+    requireFragments(partitioned, 1);
+    Set<String> dataFiles = dataFilePaths(partitioned);
+    long before = dataFiles.size();
 
     assertProcess(optimize(partitioned, FULL), FULL, SUCCESS);
 
     assertNoDeleteFiles(partitioned);
     assertRows(partitioned);
-    assertRewritten(partitioned, small, "fragments and undersized files");
+    assertRewritten(partitioned, dataFiles, "data files");
     assertDataFilesAtMost(partitioned, before);
+    assertAtMostOneUndersizedPerPartition(partitioned);
   }
 
   /** Lite: a MINOR merges the fragments of several OLake syncs; every one of them is rewritten. */
@@ -240,29 +268,41 @@ class CompactionLifecycleIT extends ItBase {
   }
 
   /**
-   * Medium: new fragments beside the file the MINOR left. A MAJOR rewrites every fragment. An
-   * undersized file is rewritten only when its bin holds another file, so it is not checked.
+   * Medium: two new files beside the one the MINOR left, and a target size of that file's size, so
+   * it is well-sized and the two new ones, a third of it each, are undersized. A MAJOR merges the
+   * undersized files, which it does only when there are two or more of them, and leaves the
+   * well-sized file alone.
    */
   @Test
   @Order(8)
-  void majorMergesFragmentsAndUndersizedFiles() {
+  void majorMergesUndersizedFilesAndKeepsWellSizedOnes() {
     assertNotNull(smallFiles, "the MINOR fragment step must run first");
     smallFiles.report();
+    long wellSized = largestDataFile(smallFiles);
     smallFiles.load();
     smallFiles.load();
-    Set<String> fragments = requireFragments(smallFiles, 1);
+    smallFiles.setTargetSize(wellSized);
+    Set<String> undersized = requireUndersized(smallFiles, 2);
+    Set<String> kept = dataFilePaths(smallFiles);
+    kept.removeAll(undersized);
+    if (kept.isEmpty()) {
+      fail("setup error: expected a well-sized data file: " + smallFiles.files());
+    }
     long before = dataFiles(smallFiles);
 
     assertProcess(optimize(smallFiles, MAJOR), MAJOR, SUCCESS);
 
-    assertRewritten(smallFiles, fragments, "fragments");
+    assertRewritten(smallFiles, undersized, "undersized files");
+    assertKept(smallFiles, kept, "well-sized data files");
     assertDataFilesAtMost(smallFiles, before);
     assertRows(smallFiles);
   }
 
   /**
-   * Full: new fragments beside the files the MAJOR left. A FULL rewrites every fragment and every
-   * undersized file.
+   * Full: two new files beside the two the MAJOR left, and a target size of eight times the
+   * smallest file, so the smallest new file is a fragment and the files the MAJOR left, two and
+   * three times its size, are undersized. A FULL rewrites every data file, and leaves at most one
+   * below the minimum target size.
    */
   @Test
   @Order(9)
@@ -271,14 +311,17 @@ class CompactionLifecycleIT extends ItBase {
     smallFiles.report();
     smallFiles.load();
     smallFiles.load();
-    Set<String> small = requireFragments(smallFiles, 1);
-    small.addAll(requireUndersized(smallFiles, 1));
-    long before = dataFiles(smallFiles);
+    smallFiles.setTargetSize(smallestDataFile(smallFiles) * TableProps.DEFAULT_FRAGMENT_RATIO);
+    requireFragments(smallFiles, 1);
+    requireUndersized(smallFiles, 2);
+    Set<String> dataFiles = dataFilePaths(smallFiles);
+    long before = dataFiles.size();
 
     assertProcess(optimize(smallFiles, FULL), FULL, SUCCESS);
 
-    assertRewritten(smallFiles, small, "fragments and undersized files");
+    assertRewritten(smallFiles, dataFiles, "data files");
     assertDataFilesAtMost(smallFiles, before);
+    assertAtMostOneUndersizedPerPartition(smallFiles);
     assertRows(smallFiles);
   }
 }

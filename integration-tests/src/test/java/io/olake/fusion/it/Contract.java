@@ -250,10 +250,16 @@ public final class Contract {
     public static final String FRAGMENT_RATIO = "self-optimizing.fragment-ratio";
     public static final String MIN_TARGET_SIZE_RATIO = "self-optimizing.min-target-size-ratio";
 
-    /** Shipped defaults of the two ratios (docs/user-guides/configurations.md). */
+    /** Shipped defaults of the ratios (docs/user-guides/configurations.md). */
     public static final int DEFAULT_FRAGMENT_RATIO = 8;
 
     public static final double DEFAULT_MIN_TARGET_SIZE_RATIO = 0.75;
+
+    /**
+     * {@code self-optimizing.major.trigger.duplicate-ratio}: a data file with more of its rows
+     * position-deleted than this is rewritten.
+     */
+    public static final double DEFAULT_DUPLICATE_RATIO = 0.1;
 
     /** Cron key of an optimizing type. */
     public static String cronOf(String optimizingType) {

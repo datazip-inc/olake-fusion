@@ -48,6 +48,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 
 /** Stack precondition, the per-test table, and the few assertions every test shares. */
 abstract class ItBase {
@@ -209,6 +210,11 @@ abstract class ItBase {
     /** Live data and delete files of the current snapshot. */
     List<FileInfo> files() {
       return table.files();
+    }
+
+    /** Rows the live position deletes delete, by the path of the data file they delete from. */
+    Map<String, Long> positionDeletedRows() {
+      return table.positionDeletedRows();
     }
 
     /** Id of the snapshot the table points at. */
@@ -465,20 +471,29 @@ abstract class ItBase {
     }
   }
 
-  /** Paths of the data files below {@code target / fragment-ratio}. */
+  /**
+   * Paths of the data files up to {@code target / fragment-ratio}, the bound included, as Fusion's
+   * {@code CommonPartitionEvaluator#isFragmentFile} counts them.
+   */
   static Set<String> fragments(TestTable t) {
-    long fragment = t.targetSize() / TableProps.DEFAULT_FRAGMENT_RATIO;
-    return dataFilePaths(t, size -> size < fragment);
+    long fragment = fragmentSize(t);
+    return dataFilePaths(t, size -> size <= fragment);
   }
 
   /**
-   * Paths of the data files from {@code target / fragment-ratio} up to {@code target *
-   * min-target-size-ratio}.
+   * Paths of the data files above {@code target / fragment-ratio} and up to {@code target *
+   * min-target-size-ratio}, the upper bound included, as Fusion's {@code
+   * CommonPartitionEvaluator#isUndersizedSegmentFile} counts them.
    */
   static Set<String> undersized(TestTable t) {
-    long fragment = t.targetSize() / TableProps.DEFAULT_FRAGMENT_RATIO;
-    long minTarget = (long) (t.targetSize() * TableProps.DEFAULT_MIN_TARGET_SIZE_RATIO);
-    return dataFilePaths(t, size -> size >= fragment && size < minTarget);
+    long fragment = fragmentSize(t);
+    long minTarget = minTargetSize(t);
+    return dataFilePaths(t, size -> size > fragment && size <= minTarget);
+  }
+
+  /** Paths of every live data file. */
+  static Set<String> dataFilePaths(TestTable t) {
+    return dataFilePaths(t, size -> true);
   }
 
   /** Setup precondition: the table holds at least {@code least} fragments; returns them. */
@@ -507,9 +522,40 @@ abstract class ItBase {
    * fragment again.
    */
   static void assertRewritten(TestTable t, Set<String> before, String what) {
-    Set<String> left = dataFilePaths(t, size -> true);
+    Set<String> left = dataFilePaths(t);
     left.retainAll(before);
     assertTrue(left.isEmpty(), what + " not rewritten: " + left + " in " + t.files());
+  }
+
+  /** Every one of {@code kept}, data files the process had to leave alone, is still live. */
+  static void assertKept(TestTable t, Set<String> kept, String what) {
+    Set<String> gone = new TreeSet<>(kept);
+    gone.removeAll(dataFilePaths(t));
+    assertTrue(gone.isEmpty(), what + " rewritten: " + gone + " in " + t.files());
+  }
+
+  /**
+   * Every partition holds at most one data file up to {@code target * min-target-size-ratio}: the
+   * file sizes a FULL leaves. A task writes files of the target size and one remainder, and a
+   * partition this small is one task.
+   */
+  static void assertAtMostOneUndersizedPerPartition(TestTable t) {
+    long minTarget = minTargetSize(t);
+    Map<String, Long> small =
+        t.files().stream()
+            .filter(f -> f.content() == SparkTable.DATA && f.size() <= minTarget)
+            .collect(
+                Collectors.groupingBy(
+                    f -> String.valueOf(f.partition()), TreeMap::new, Collectors.counting()));
+    small.forEach(
+        (partition, count) ->
+            assertTrue(
+                count <= 1,
+                count
+                    + " data files below the minimum target size in partition "
+                    + partition
+                    + ": "
+                    + t.files()));
   }
 
   /** Compaction did not add data files: the table has at most {@code before} of them. */
@@ -538,13 +584,7 @@ abstract class ItBase {
    * target * 0.75} and far above {@code target / 8}.
    */
   static void useSegmentSizedFiles(TestTable t) {
-    long smallest =
-        t.files().stream()
-            .filter(f -> f.content() == SparkTable.DATA)
-            .mapToLong(FileInfo::size)
-            .min()
-            .orElseThrow(() -> new IllegalStateException("no data files in " + t.ident()));
-    t.setTargetSize(smallest);
+    t.setTargetSize(smallestDataFile(t));
   }
 
   /**
@@ -553,16 +593,36 @@ abstract class ItBase {
    * them is no longer a fragment.
    */
   static void useFragmentSizedFiles(TestTable t) {
-    long largest =
-        t.files().stream()
-            .filter(f -> f.content() == SparkTable.DATA)
-            .mapToLong(FileInfo::size)
-            .max()
-            .orElseThrow(() -> new IllegalStateException("no data files in " + t.ident()));
-    t.setTargetSize(2 * largest * TableProps.DEFAULT_FRAGMENT_RATIO);
+    t.setTargetSize(2 * largestDataFile(t) * TableProps.DEFAULT_FRAGMENT_RATIO);
+  }
+
+  /** Size of the smallest live data file. */
+  static long smallestDataFile(TestTable t) {
+    return dataFileSizes(t)
+        .min()
+        .orElseThrow(() -> new IllegalStateException("no data files in " + t.ident()));
+  }
+
+  /** Size of the largest live data file. */
+  static long largestDataFile(TestTable t) {
+    return dataFileSizes(t)
+        .max()
+        .orElseThrow(() -> new IllegalStateException("no data files in " + t.ident()));
   }
 
   // Helpers
+
+  private static LongStream dataFileSizes(TestTable t) {
+    return t.files().stream().filter(f -> f.content() == SparkTable.DATA).mapToLong(FileInfo::size);
+  }
+
+  private static long fragmentSize(TestTable t) {
+    return t.targetSize() / TableProps.DEFAULT_FRAGMENT_RATIO;
+  }
+
+  private static long minTargetSize(TestTable t) {
+    return (long) (t.targetSize() * TableProps.DEFAULT_MIN_TARGET_SIZE_RATIO);
+  }
 
   private static Set<String> dataFilePaths(TestTable t, LongPredicate size) {
     return t.files().stream()
