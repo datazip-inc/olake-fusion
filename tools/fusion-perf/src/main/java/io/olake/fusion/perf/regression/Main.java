@@ -67,12 +67,13 @@ import java.util.stream.Stream;
  * Full) the baseline's medians above the current run. Runs: the verdict, the duration, TPC-H Q1's
  * latency after the run (with {@code query.spark-connect-url}; Q1 is not run at Sn), the executors
  * that ran during the run and the OOM-killed ones. Resources (with {@code k8s.kubectl}): the
- * executors' core-seconds (requested cores times their running time inside the run), the driver's
- * CPU-seconds, and the peak and average memory working set of the driver, of the executors and of
- * both together, sampled every 5 s from the kubelet's cAdvisor metrics. Latencies and resources are
- * for information; they never change the exit code, and a value that cannot be read is "-". Every
- * error follows the tables with its run's executor pods and logs; each run's optimizer logs are
- * copied to {@code logs/runs/<type>/} of the results directory.
+ * executors' core-seconds (requested cores times their running time inside the run), the executors'
+ * CPU-seconds (what they actually used, waiting not counted), the driver's CPU-seconds, and the
+ * peak and average memory working set of the driver, of the executors and of both together, sampled
+ * every 5 s from the kubelet's cAdvisor metrics. Latencies and resources are for information; they
+ * never change the exit code, and a value that cannot be read is "-". Every error follows the
+ * tables with its run's executor pods and logs; each run's optimizer logs are copied to {@code
+ * logs/runs/<type>/} of the results directory.
  *
  * <p>Exit codes: 0 pass, 1 regression, 2 error (no verdict). One verdict per type (see {@link
  * Verdict}): {@code PASS}, {@code IMPROVED} and {@code FIRST RUN} give 0, {@code FAIL} (slower than

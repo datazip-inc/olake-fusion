@@ -22,19 +22,23 @@ package io.olake.fusion.perf.core;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Resources of one run. Executors: from the executor pods that ran during it (the run's start to
  * finish time in Fusion), counted from pod lifetimes read once after the run. Driver CPU: the
  * difference between two readings of its container, one just before the run and one just after.
- * Memory: the peak and average of the working-set samples taken during the run ({@link
- * MemorySampler}); a peak is the highest sample, so a spike between two samples is not in it.
+ * Executor CPU: from the executors' CPU counters in the samples taken during the run. Memory: the
+ * peak and average of the working-set samples taken during the run ({@link MemorySampler}); a peak
+ * is the highest sample, so a spike between two samples is not in it.
  */
 public final class ResourceUsage {
   private final int executors;
   private final double executorCoreSeconds;
+  private final Double executorCpuSeconds;
   private final int executorsOomKilled;
   private final List<String> executorPods;
   private final Double driverCpuSeconds;
@@ -141,6 +145,7 @@ public final class ResourceUsage {
   }
 
   /**
+   * @param executorCpuSeconds null when the executors' CPU was not sampled
    * @param executorPods the pods counted in {@code executors}; for the report only, not stored
    * @param driverCpuSeconds null when the driver was not measured
    * @param memory null when memory was not sampled
@@ -148,12 +153,14 @@ public final class ResourceUsage {
   public ResourceUsage(
       int executors,
       double executorCoreSeconds,
+      Double executorCpuSeconds,
       int executorsOomKilled,
       List<String> executorPods,
       Double driverCpuSeconds,
       Memory memory) {
     this.executors = executors;
     this.executorCoreSeconds = executorCoreSeconds;
+    this.executorCpuSeconds = executorCpuSeconds;
     this.executorsOomKilled = executorsOomKilled;
     this.executorPods = List.copyOf(executorPods);
     this.driverCpuSeconds = driverCpuSeconds;
@@ -180,7 +187,7 @@ public final class ResourceUsage {
         oomKilled++;
       }
     }
-    return new ResourceUsage(executors, coreSeconds, oomKilled, names, null, null);
+    return new ResourceUsage(executors, coreSeconds, null, oomKilled, names, null, null);
   }
 
   /**
@@ -197,6 +204,7 @@ public final class ResourceUsage {
     return new ResourceUsage(
         executors,
         executorCoreSeconds,
+        executorCpuSeconds,
         executorsOomKilled,
         executorPods,
         after.cpuSeconds() - before.cpuSeconds(),
@@ -208,10 +216,55 @@ public final class ResourceUsage {
     return new ResourceUsage(
         executors,
         executorCoreSeconds,
+        executorCpuSeconds,
         executorsOomKilled,
         executorPods,
         driverCpuSeconds,
         runMemory);
+  }
+
+  /** This usage with the executors' CPU-seconds during the run. */
+  public ResourceUsage withExecutorCpu(Double runExecutorCpuSeconds) {
+    return new ResourceUsage(
+        executors,
+        executorCoreSeconds,
+        runExecutorCpuSeconds,
+        executorsOomKilled,
+        executorPods,
+        driverCpuSeconds,
+        memory);
+  }
+
+  /**
+   * The CPU-seconds the executors used from {@code start} to {@code end}, or null when no sample
+   * falls in it: per executor pod, its counter at the last sample up to {@code end}, minus its
+   * counter at the last sample up to {@code start} (0 for a pod that started during the run).
+   * Samples are moments, so up to one sampling interval at the end of each pod is missed.
+   */
+  public static Double executorCpuSeconds(
+      List<MemorySampler.Sample> samples, Instant start, Instant end) {
+    Map<String, Double> atStart = new HashMap<>();
+    Map<String, Double> atEnd = new HashMap<>();
+    boolean any = false;
+    for (MemorySampler.Sample sample : samples) {
+      if (sample.at().isAfter(end)) {
+        continue;
+      }
+      if (sample.at().isAfter(start)) {
+        any = true;
+        atEnd.putAll(sample.executorCpuSeconds());
+      } else {
+        atStart.putAll(sample.executorCpuSeconds());
+      }
+    }
+    if (!any) {
+      return null;
+    }
+    double total = 0;
+    for (Map.Entry<String, Double> pod : atEnd.entrySet()) {
+      total += pod.getValue() - atStart.getOrDefault(pod.getKey(), 0.0);
+    }
+    return total;
   }
 
   /** Executor pods that were running at some point of the run. */
@@ -222,6 +275,14 @@ public final class ResourceUsage {
   /** Requested executor cores times the time each executor was running during the run. */
   public double executorCoreSeconds() {
     return executorCoreSeconds;
+  }
+
+  /**
+   * CPU-seconds the executors actually used during the run (unlike {@link #executorCoreSeconds},
+   * time spent waiting is not in it), or null when it was not sampled.
+   */
+  public Double executorCpuSeconds() {
+    return executorCpuSeconds;
   }
 
   /** Executors of the run whose container was killed for running out of memory. */
@@ -254,6 +315,9 @@ public final class ResourceUsage {
                 executors,
                 executorCoreSeconds,
                 executorsOomKilled));
+    if (executorCpuSeconds != null) {
+      line.append(String.format(Locale.ROOT, "  executor CPU-seconds %.1f", executorCpuSeconds));
+    }
     if (driverCpuSeconds != null) {
       line.append(String.format(Locale.ROOT, "  driver CPU-seconds %.1f", driverCpuSeconds));
     }

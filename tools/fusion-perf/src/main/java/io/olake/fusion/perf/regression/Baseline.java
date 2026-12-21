@@ -210,6 +210,9 @@ public final class Baseline {
     node.put("executors", resources.executors())
         .put("executorCoreSeconds", resources.executorCoreSeconds())
         .put("executorsOomKilled", resources.executorsOomKilled());
+    if (resources.executorCpuSeconds() != null) {
+      node.put("executorCpuSeconds", resources.executorCpuSeconds());
+    }
     if (resources.driverCpuSeconds() != null) {
       node.put("driverCpuSeconds", resources.driverCpuSeconds());
     }
@@ -231,7 +234,10 @@ public final class Baseline {
     }
   }
 
-  /** Reads what {@link #putResources} wrote; the driver's CPU and the memory are optional. */
+  /**
+   * Reads what {@link #putResources} wrote; the executors' and the driver's CPU and the memory are
+   * optional.
+   */
   private static ResourceUsage resources(JsonNode node) {
     JsonNode bytes = node.path("memoryBytes");
     ResourceUsage.Memory memory =
@@ -247,6 +253,7 @@ public final class Baseline {
     return new ResourceUsage(
         node.path("executors").asInt(),
         node.path("executorCoreSeconds").asDouble(),
+        node.hasNonNull("executorCpuSeconds") ? node.path("executorCpuSeconds").asDouble() : null,
         node.path("executorsOomKilled").asInt(),
         List.of(),
         node.hasNonNull("driverCpuSeconds") ? node.path("driverCpuSeconds").asDouble() : null,
