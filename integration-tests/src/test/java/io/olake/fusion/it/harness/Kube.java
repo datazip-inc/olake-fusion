@@ -57,6 +57,9 @@ public final class Kube {
   public static final String OPTIMIZER_JOB_ID =
       Env.helm() ? "olake-fusion-optimizer" : "fusion-optimizer";
 
+  /** Label selector every node carries. */
+  private static final String ALL_NODES = "kubernetes.io/hostname";
+
   private static final Duration TIMEOUT = Duration.ofMinutes(3);
 
   private Kube() {}
@@ -122,6 +125,19 @@ public final class Kube {
         .map(String::trim)
         .filter(reason -> !reason.isEmpty())
         .collect(Collectors.toList());
+  }
+
+  /**
+   * Marks every node of the cluster unschedulable: running pods keep running, new pods stay Pending
+   * until {@link #uncordonNodes}.
+   */
+  public static void cordonNodes() {
+    kubectl("cordon", "-l", ALL_NODES);
+  }
+
+  /** Makes every node of the cluster schedulable again. */
+  public static void uncordonNodes() {
+    kubectl("uncordon", "-l", ALL_NODES);
   }
 
   /** Waits until every replica of {@code deployment} is updated and available. */
