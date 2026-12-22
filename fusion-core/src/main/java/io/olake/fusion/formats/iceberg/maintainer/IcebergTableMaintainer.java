@@ -220,7 +220,7 @@ public class IcebergTableMaintainer implements TableMaintainer {
         .expireSnapshots()
         .retainLast(Math.max(minCount, 1))
         .expireOlderThan(olderThan)
-        .cleanExpiredFiles(false)
+        .cleanExpiredFiles(true)
         .commit();
     table.refresh();
     Set<Long> remaining = new HashSet<>();
