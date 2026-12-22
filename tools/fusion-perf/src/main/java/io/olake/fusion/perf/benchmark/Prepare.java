@@ -36,6 +36,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -43,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -56,13 +58,19 @@ import java.util.Set;
  *   <li>S0: table {@code <namespace>.lineitem_s0}, lineitem.tbl as plain appended target-size data
  *       files, no deletes; every arm's table is registered from it;
  *   <li>{@code <input.location>rf1/lineitem.tbl.u<k>}: set k's RF1 inserts, dbgen's file as is;
- *   <li>{@code <input.location>rf3/update.<k>}: set k's RF3 order keys, one per line.
+ *   <li>{@code <input.location>rf3/update.<k>}: the rows of set k's RF3 orders as dbgen wrote them
+ *       (lineitem.tbl or set k-1's RF1 file), one line each; ingestion applies {@link
+ *       Lineitem#rf3Update} to them.
  * </ul>
  *
  * <p>RF3 keys: SF x 2,250 orders per set, so a set updates about 1.5 times the rows it inserts (40
  * % inserts, 60 % updates). 80 % of them are S0 orders, evenly strided from an offset of {@code k *
  * 7919}; 20 % are orders RF1 inserted in set k-1, taken with a fixed step (100 % S0 orders for k =
  * 1). Deterministic: both arms and every rerun apply the same sets.
+ *
+ * <p>RF3 changes only columns it computes from the row's keys and part (see {@link
+ * Lineitem#rf3Update}), so an order's dbgen rows give its update in every set, including an order
+ * updated before. Ingestion then needs no read of the table, as a CDC writer that upserts.
  */
 final class Prepare {
   private static final Logger LOG = LoggerFactory.getLogger(Prepare.class);
@@ -79,19 +87,54 @@ final class Prepare {
   static void run(BenchmarkEnv env, Path dbgenDir, double sf, int sets) {
     BenchmarkSettings settings = env.settings();
     Table s0 = createS0Table(env.catalog(), settings.s0Table());
-    long[] s0Orders = writeS0(s0, dbgenDir.resolve("lineitem.tbl"), settings.targetSizeBytes());
+    Path lineitem = dbgenDir.resolve("lineitem.tbl");
+    long[] s0Orders = writeS0(s0, lineitem, settings.targetSizeBytes());
 
     int rf3Orders = (int) Math.max(1, Math.round(sf * RF3_ORDERS_PER_SF));
-    List<Long> previousRf1 = List.of();
-    for (int k = 1; k <= sets; k++) {
-      Path rf1 = dbgenDir.resolve("lineitem.tbl.u" + k);
-      if (!Files.exists(rf1)) {
-        throw new PerfException("dbgen made no " + rf1 + "; run dbgen -U with at least " + sets);
+    // set k's RF3 rows, written locally: those of set k-1's RF1 orders now, those of S0's orders in
+    // one pass over lineitem.tbl after the loop
+    List<Path> rf3Rows = new ArrayList<>();
+    List<BufferedWriter> writers = new ArrayList<>();
+    Map<Long, List<Integer>> s0Picks = new HashMap<>();
+    Path previousRf1 = null;
+    try {
+      for (int k = 1; k <= sets; k++) {
+        Path rf1 = dbgenDir.resolve("lineitem.tbl.u" + k);
+        if (!Files.exists(rf1)) {
+          throw new PerfException("dbgen made no " + rf1 + "; run dbgen -U with at least " + sets);
+        }
+        upload(env.io(), rf1, rf1Location(settings, k));
+        List<Long> rf1Orders = previousRf1 == null ? List.of() : orderKeys(previousRf1);
+        Set<Long> keys = new LinkedHashSet<>(rf3Keys(k, rf3Orders, s0Orders, rf1Orders));
+        Path rows = dbgenDir.resolve("rf3.update." + k);
+        BufferedWriter writer = Files.newBufferedWriter(rows, StandardCharsets.UTF_8);
+        rf3Rows.add(rows);
+        writers.add(writer);
+        if (previousRf1 != null) {
+          Set<Long> fromRf1 = new LinkedHashSet<>(rf1Orders);
+          fromRf1.retainAll(keys);
+          copyRows(previousRf1, fromRf1, writer);
+          keys.removeAll(fromRf1);
+        }
+        for (long key : keys) {
+          s0Picks.computeIfAbsent(key, any -> new ArrayList<>()).add(k - 1);
+        }
+        previousRf1 = rf1;
       }
-      upload(env.io(), rf1, rf1Location(settings, k));
-      List<Long> keys = rf3Keys(k, rf3Orders, s0Orders, previousRf1);
-      write(env.io(), rf3Location(settings, k), keys);
-      previousRf1 = orderKeys(rf1);
+      copyS0Rows(lineitem, s0Picks, writers);
+    } catch (IOException e) {
+      throw new UncheckedIOException("Failed to write the RF3 rows under " + dbgenDir, e);
+    } finally {
+      for (BufferedWriter writer : writers) {
+        try {
+          writer.close();
+        } catch (IOException e) {
+          LOG.warn("closing an RF3 rows file failed: {}", e.getMessage());
+        }
+      }
+    }
+    for (int k = 1; k <= sets; k++) {
+      upload(env.io(), rf3Rows.get(k - 1), rf3Location(settings, k));
     }
     LOG.info(
         "prepared S0 ({} orders) and {} sets of RF1 inserts and {} RF3 orders under {}",
@@ -171,13 +214,49 @@ final class Prepare {
     return orders.stream().mapToLong(Long::longValue).toArray();
   }
 
+  /** Copies the lines of {@code orders} in {@code tbl} to {@code writer}. */
+  private static void copyRows(Path tbl, Set<Long> orders, BufferedWriter writer)
+      throws IOException {
+    try (BufferedReader reader = Files.newBufferedReader(tbl, StandardCharsets.UTF_8)) {
+      String line;
+      while ((line = reader.readLine()) != null) {
+        if (!line.isEmpty() && orders.contains(orderKey(line))) {
+          writer.write(line);
+          writer.newLine();
+        }
+      }
+    }
+  }
+
+  /** Copies each line of lineitem.tbl whose order is picked to the writers of its sets. */
+  private static void copyS0Rows(
+      Path lineitem, Map<Long, List<Integer>> picks, List<BufferedWriter> writers)
+      throws IOException {
+    try (BufferedReader reader = Files.newBufferedReader(lineitem, StandardCharsets.UTF_8)) {
+      String line;
+      while ((line = reader.readLine()) != null) {
+        List<Integer> sets = line.isEmpty() ? null : picks.get(orderKey(line));
+        if (sets != null) {
+          for (int set : sets) {
+            writers.get(set).write(line);
+            writers.get(set).newLine();
+          }
+        }
+      }
+    }
+  }
+
+  private static long orderKey(String line) {
+    return Long.parseLong(line.substring(0, line.indexOf('|')));
+  }
+
   private static List<Long> orderKeys(Path rf1) {
     Set<Long> keys = new LinkedHashSet<>();
     try (BufferedReader reader = Files.newBufferedReader(rf1, StandardCharsets.UTF_8)) {
       String line;
       while ((line = reader.readLine()) != null) {
         if (!line.isEmpty()) {
-          keys.add(Long.parseLong(line.substring(0, line.indexOf('|'))));
+          keys.add(orderKey(line));
         }
       }
     } catch (IOException e) {
@@ -191,16 +270,6 @@ final class Prepare {
       Files.copy(file, out);
     } catch (IOException e) {
       throw new UncheckedIOException("Failed to upload " + file + " to " + location, e);
-    }
-  }
-
-  private static void write(FileIO io, String location, List<Long> keys) {
-    try (OutputStream out = io.newOutputFile(location).createOrOverwrite()) {
-      for (long key : keys) {
-        out.write((key + "\n").getBytes(StandardCharsets.UTF_8));
-      }
-    } catch (IOException e) {
-      throw new UncheckedIOException("Failed to write " + location, e);
     }
   }
 }

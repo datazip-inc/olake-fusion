@@ -26,10 +26,7 @@ import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.RowDelta;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
-import org.apache.iceberg.data.IcebergGenerics;
 import org.apache.iceberg.data.Record;
-import org.apache.iceberg.expressions.Expressions;
-import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.InputFile;
 import org.apache.iceberg.io.TaskWriter;
@@ -44,9 +41,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -78,21 +73,23 @@ final class Ingestion {
 
     // RF1: plain appends (D-12)
     TaskWriter<Record> inserts = Lineitem.dataWriter(table, targetSize);
-    // RF3: the current rows of the set's orders (deletes applied), deleted and written again
-    List<Record> current = currentRows(table, orderKeys(rf3));
+    // RF3: the rows of the set's orders, deleted by key and written again with RF3's new values;
+    // prepared, so no read of the table (Prepare's class comment)
+    List<Record> rf3Rows = new ArrayList<>();
+    forEachLine(rf3, line -> rf3Rows.add(Lineitem.parse(line)));
     TaskWriter<Record> updates = Lineitem.dataWriter(table, targetSize);
     DataFile[] insertFiles;
     DataFile[] updateFiles;
     DeleteFile deletes = null;
     try {
       forEachLine(rf1, line -> write(inserts, Lineitem.parse(line)));
-      for (Record row : current) {
+      for (Record row : rf3Rows) {
         updates.write(Lineitem.rf3Update(row, next));
       }
       insertFiles = inserts.dataFiles();
       updateFiles = updates.dataFiles();
-      if (!current.isEmpty()) {
-        deletes = Lineitem.writeEqualityDeletes(table, current);
+      if (!rf3Rows.isEmpty()) {
+        deletes = Lineitem.writeEqualityDeletes(table, rf3Rows);
       }
     } catch (IOException e) {
       throw new UncheckedIOException(table.name() + ": writing set " + next + " failed", e);
@@ -110,9 +107,9 @@ final class Ingestion {
     }
     // a conflict is retried by Iceberg (commit.retry.*); a commit that still fails throws
     delta.set(Prepare.SET_KEY, String.valueOf(next)).commit();
-    LOG.info("{}: set {} applied, {} rows updated", table.name(), next, current.size());
+    LOG.info("{}: set {} applied, {} rows updated", table.name(), next, rf3Rows.size());
     return CommitRow.ingestion(
-        Instant.ofEpochMilli(table.currentSnapshot().timestampMillis()), next, current.size());
+        Instant.ofEpochMilli(table.currentSnapshot().timestampMillis()), next, rf3Rows.size());
   }
 
   /** The set in the summary of the newest snapshot that has one; compactions carry none. */
@@ -124,30 +121,6 @@ final class Ingestion {
       }
     }
     throw new PerfException(table.name() + ": no snapshot has " + Prepare.SET_KEY + "; not S0?");
-  }
-
-  private static List<Record> currentRows(Table table, Set<Long> orders) {
-    List<Record> rows = new ArrayList<>();
-    if (orders.isEmpty()) {
-      return rows;
-    }
-    try (CloseableIterable<Record> records =
-        IcebergGenerics.read(table)
-            .where(Expressions.in(Lineitem.ORDER_KEY, orders.toArray()))
-            .build()) {
-      for (Record row : records) {
-        rows.add(row.copy());
-      }
-    } catch (IOException e) {
-      throw new UncheckedIOException("Failed to read " + table.name(), e);
-    }
-    return rows;
-  }
-
-  private static Set<Long> orderKeys(InputFile file) {
-    Set<Long> keys = new LinkedHashSet<>();
-    forEachLine(file, line -> keys.add(Long.parseLong(line.trim())));
-    return keys;
   }
 
   private static void forEachLine(InputFile file, Consumer<String> consumer) {
