@@ -84,10 +84,14 @@ services:
       - "${BM_QUERY_FUSION_PORT:-15102}:15002"
     environment:
       AWS_REGION: us-east-1
-      SPARK_DRIVER_MEMORY: ${BM_QUERY_MEMORY:-4g}
-    # the image runs Spark in local[2]: two cores
-    cpus: 2
-    mem_limit: ${BM_QUERY_MEM_LIMIT:-6g}
+      SPARK_DRIVER_MEMORY: ${BM_QUERY_MEMORY:-8g}
+    # local[4] instead of the image's local[2]: Q1 on SF 50 and more
+    entrypoint:
+      - /bin/bash
+      - -c
+      - $$SPARK_HOME/sbin/start-connect-server.sh --master 'local[4]' && tail -F $$SPARK_HOME/logs/*
+    cpus: 4
+    mem_limit: ${BM_QUERY_MEM_LIMIT:-10g}
     volumes:
       - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
 
@@ -101,9 +105,14 @@ services:
       - "${BM_QUERY_SPARK_PORT:-15202}:15002"
     environment:
       AWS_REGION: us-east-1
-      SPARK_DRIVER_MEMORY: ${BM_QUERY_MEMORY:-4g}
-    cpus: 2
-    mem_limit: ${BM_QUERY_MEM_LIMIT:-6g}
+      SPARK_DRIVER_MEMORY: ${BM_QUERY_MEMORY:-8g}
+    # local[4] instead of the image's local[2]: Q1 on SF 50 and more
+    entrypoint:
+      - /bin/bash
+      - -c
+      - $$SPARK_HOME/sbin/start-connect-server.sh --master 'local[4]' && tail -F $$SPARK_HOME/logs/*
+    cpus: 4
+    mem_limit: ${BM_QUERY_MEM_LIMIT:-10g}
     volumes:
       - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
 
