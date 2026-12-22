@@ -186,6 +186,9 @@ spec:
             - spark.executor.memory=4g
             - --conf
             - spark.executor.cores=1
+            # as fusion.executor-memory-overhead-factor (config/benchmark.properties)
+            - --conf
+            - spark.executor.memoryOverheadFactor=0.15
             - --conf
             - spark.dynamicAllocation.enabled=true
             - --conf
