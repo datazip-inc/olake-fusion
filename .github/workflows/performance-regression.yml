@@ -30,8 +30,9 @@
 # One baseline per branch, all three types in it: every job compares with it, and on a push each
 # passing job uploads its updated copy (its own type added) as performance-baseline-part-<run id>-
 # <type>. The save-baseline job merges the three into performance-baseline-<branch> only when all
-# three jobs passed (exit code 0: PASS, IMPROVED or FIRST RUN). A manual run, on any branch,
-# compares with master's baseline and never saves one. To start a branch's baseline again, delete
+# three jobs passed (exit code 0: PASS, IMPROVED or FIRST RUN). A manual run compares with the
+# baseline of the branch it runs on and never saves one, so manual runs can run side by side (to
+# measure the run-to-run variance) and all compare with the same baseline. To start a branch's baseline again, delete
 # its performance-baseline-<branch> artifact (each "/" of the branch name as "-": artifact names
 # cannot hold "/"). Every job uploads
 # performance-results-<run id>-<type>: results.json and the Fusion and optimizer logs, with the AWS
@@ -52,7 +53,9 @@
 name: Performance Regression
 
 concurrency:
-  group: performance-regression-${{ github.ref_name }}
+  # Pushes queue per branch, because they save the baseline. Manual runs save none, so each gets
+  # its own group and they run in parallel.
+  group: performance-regression-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref_name }}
   # never cancel a run that may be uploading the baseline
   cancel-in-progress: false
 
@@ -86,7 +89,7 @@ jobs:
     timeout-minutes: 120
     env:
       CONFIG: tools/fusion-perf/config/regression.properties
-      BASELINE_BRANCH: ${{ github.event_name == 'push' && github.ref_name || 'master' }}
+      BASELINE_BRANCH: ${{ github.ref_name }}
       OUT: ${{ github.workspace }}/perf-out
       PERF_TYPE: ${{ matrix.type }}
       PERF_BUCKET: ${{ vars.PERF_BUCKET }}
