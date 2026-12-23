@@ -183,12 +183,19 @@ spec:
             - --conf
             - spark.driver.memory=1g
             - --conf
-            - spark.executor.memory=4g
+            # as fusion.executor-memory and fusion.executor-memory-overhead-factor
+            # (config/benchmark.properties)
+            - spark.executor.memory=8g
             - --conf
             - spark.executor.cores=1
-            # as fusion.executor-memory-overhead-factor (config/benchmark.properties)
             - --conf
             - spark.executor.memoryOverheadFactor=0.15
+            # as the stack's container: a lost executor is replaced and its tasks retried, instead
+            # of the application ending after a few executor failures
+            - --conf
+            - spark.executor.maxNumFailures=2147483647
+            - --conf
+            - spark.executor.failuresValidityInterval=10ms
             - --conf
             - spark.dynamicAllocation.enabled=true
             - --conf

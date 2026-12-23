@@ -86,15 +86,18 @@ evenly strided; 20 % are orders of set k-1 (none for set 1). Every set is fixed 
 
 ## Resources
 
-Both arms' compaction get the same Spark settings, Fusion's production defaults: driver 1g,
-executors 4g with 1 core and a memory overhead of 0.15 (as the stack's container; Spark's default
+Both arms' compaction get the same Spark settings: driver 1g, executors 8g with 1 core
+(`fusion.executor-memory`; Fusion's production 4g gets the Spark arm's executors OOMKilled at SF 50
+until its rewrites fail) and a memory overhead of 0.15 (as the stack's container; Spark's default
 0.10 gets them OOMKilled at SF 50), dynamic allocation, at most
-`--parallelism` executors. Each arm's pods run in their own namespace (`spark`, `spark-arm`).
+`--parallelism` executors, and no limit on executor failures (`spark.executor.maxNumFailures`): a
+lost executor is replaced and its tasks retried, up to `spark.task.maxFailures` (4) per task.
+Each arm's pods run in their own namespace (`spark`, `spark-arm`).
 
 The two arms run at the same time on one machine. The pods have fixed requests, but MinIO, the
 disk and the Docker VM are shared, so one arm's work can slow the other's a little. Give Docker
 enough CPU and memory for both arms' executors, both drivers, the two query engines (`local[4]`, 4
-cores and 10 GB each) and the stack.
+cores and 16 GB each) and the stack.
 
 ## Results
 
