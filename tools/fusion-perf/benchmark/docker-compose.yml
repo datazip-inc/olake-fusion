@@ -85,13 +85,16 @@ services:
     environment:
       AWS_REGION: us-east-1
       SPARK_DRIVER_MEMORY: ${BM_QUERY_MEMORY:-8g}
-    # local[4] instead of the image's local[2]: Q1 on SF 50 and more
+      # the server in the foreground: when its JVM dies, the container stops
+      SPARK_NO_DAEMONIZE: "1"
+    # local[4] instead of the image's local[2]: Q1 on SF 50 and more. The limit leaves the 8g heap
+    # room for Spark's off-heap memory: at 10g the JVM was OOM-killed at SF 50
     entrypoint:
       - /bin/bash
       - -c
-      - $$SPARK_HOME/sbin/start-connect-server.sh --master 'local[4]' && tail -F $$SPARK_HOME/logs/*
+      - $$SPARK_HOME/sbin/start-connect-server.sh --master 'local[4]'
     cpus: 4
-    mem_limit: ${BM_QUERY_MEM_LIMIT:-10g}
+    mem_limit: ${BM_QUERY_MEM_LIMIT:-16g}
     volumes:
       - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
 
@@ -106,13 +109,16 @@ services:
     environment:
       AWS_REGION: us-east-1
       SPARK_DRIVER_MEMORY: ${BM_QUERY_MEMORY:-8g}
-    # local[4] instead of the image's local[2]: Q1 on SF 50 and more
+      # the server in the foreground: when its JVM dies, the container stops
+      SPARK_NO_DAEMONIZE: "1"
+    # local[4] instead of the image's local[2]: Q1 on SF 50 and more. The limit leaves the 8g heap
+    # room for Spark's off-heap memory: at 10g the JVM was OOM-killed at SF 50
     entrypoint:
       - /bin/bash
       - -c
-      - $$SPARK_HOME/sbin/start-connect-server.sh --master 'local[4]' && tail -F $$SPARK_HOME/logs/*
+      - $$SPARK_HOME/sbin/start-connect-server.sh --master 'local[4]'
     cpus: 4
-    mem_limit: ${BM_QUERY_MEM_LIMIT:-10g}
+    mem_limit: ${BM_QUERY_MEM_LIMIT:-16g}
     volumes:
       - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
 

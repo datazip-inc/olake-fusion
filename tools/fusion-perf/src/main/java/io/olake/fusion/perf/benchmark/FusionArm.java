@@ -89,6 +89,7 @@ final class FusionArm {
     groupJson
         .putObject("properties")
         .put("spark-conf.spark.dynamicAllocation.maxExecutors", String.valueOf(parallelism))
+        .put("spark-conf.spark.executor.memory", config.require("fusion.executor-memory"))
         .put(
             "spark-conf.spark.executor.memoryOverheadFactor",
             config.require("fusion.executor-memory-overhead-factor"));
