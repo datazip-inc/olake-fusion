@@ -20,7 +20,7 @@
 # integration-test stack (core services and the Spark Connect query engine), register a table on
 # the pre-built TPC-H dataset in S3, run one type once from its Sn, and compare the run's duration
 # with the median of master's baseline (the last 5 passing runs of the type, regression.history-
-# size), allowing regression.margin (5 %). One job (one stack, one runner) per type: Lite (minor),
+# size), allowing regression.margin (10 %). One job (one stack, one runner) per type: Lite (minor),
 # Medium (major) and Full run in parallel, each with its own verdict; one failed type fails the
 # run. A FAIL is final: there is no retry. TPC-H Q1 is timed after the run (not at Sn). A red run
 # is a signal; it blocks no PR and no release.
@@ -43,9 +43,10 @@
 # uploads its updated copy, and save-baseline merges the three only when all three passed).
 # TEMPORARY: until the workflow is merged, the PR branch keeps its own baseline the same way, for
 # testing (BASELINE_BRANCH). The seed is the only way to create a baseline: run this workflow by
-# hand on master (or the PR branch) with "seed", which runs
-# each type 7 times in parallel and keeps the runs whose machine scored within 3 % of the seed's
-# median (at least 3 and up to 5 per type). Run the seed again when the baseline is missing, has
+# hand on master (or the PR branch) with "seed", which runs each type 7 times in parallel. A seed
+# job on a machine scoring below SEED_MIN_CPU_BENCH runs again on a new runner (once), and
+# save-baseline keeps the runs whose machine scored within 3 % of the seed's upper-quartile score
+# (slow machines only score lower), at least 3 and up to 5 per type. Run the seed again when the baseline is missing, has
 # expired (artifacts expire after 90 days) or is for another dataset: those runs end with exit
 # code 2 and "run the workflow's seed".
 #
@@ -134,6 +135,9 @@ jobs:
       PERF_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.run }}-${{ github.job == 'performance-regression-retry' && '2' || '1' }}
       # how far a machine's CPU benchmark may be from the baseline's median, relative
       GATE_TOLERANCE: '0.03'
+      # the seed has no baseline to compare with: a seed job's machine must score at least this
+      # (3 % below a typical fast runner's 8950 MB/s); update it if the runners' hardware changes
+      SEED_MIN_CPU_BENCH: '8700'
       # tools/fusion-perf's Spark optimizer settings over the integration-test stack's
       TEST_SPARK_OPTIMIZER_PROPERTIES: tools/fusion-perf/config/spark-optimizer.yaml
     steps: &perf-steps
@@ -205,26 +209,30 @@ jobs:
           echo "machine=$machine" >> "$GITHUB_OUTPUT"
           note() { printf '### CPU benchmark gate\n\n%s\n\n' "$1" >> "$GITHUB_STEP_SUMMARY"; }
           if [[ "$SEED" == "true" ]]; then
-            # nothing to compare with yet: save-baseline keeps the seed runs of similar machines
-            echo "ok=true" >> "$GITHUB_OUTPUT"; echo "save=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          ref="$(jq '[.history[][] | .cpuBench // empty] | sort
+            # no baseline yet: a fixed floor; save-baseline keeps the seed runs of similar machines
+            ref="$SEED_MIN_CPU_BENCH"
+            tolerance=0
+            label="seed floor"
+          else
+            tolerance="$GATE_TOLERANCE"
+            label="baseline median"
+            ref="$(jq '[.history[][] | .cpuBench // empty] | sort
                      | if length == 0 then empty
                        elif length % 2 == 1 then .[length / 2 | floor]
                        else (.[length / 2 - 1] + .[length / 2]) / 2 end' "$OUT/baseline-in/baseline.json")"
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          fi
           if [[ -z "$bench" || -z "$ref" ]]; then
             note "No CPU benchmark score (machine: ${bench:-none}, baseline: ${ref:-none}): not checked."
             echo "ok=true" >> "$GITHUB_OUTPUT"; echo "save=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           change="$(awk -v b="$bench" -v r="$ref" 'BEGIN { printf "%+.1f", (b / r - 1) * 100 }')"
-          line="Machine: $bench MB/s, baseline median: $ref MB/s ($change %)."
-          if awk -v b="$bench" -v r="$ref" -v t="$GATE_TOLERANCE" 'BEGIN { exit !(b < r * (1 - t)) }'; then
+          line="Machine: $bench MB/s, $label: $ref MB/s ($change %)."
+          if awk -v b="$bench" -v r="$ref" -v t="$tolerance" 'BEGIN { exit !(b < r * (1 - t)) }'; then
             if [[ "$ATTEMPT" == "1" ]]; then
               note "$line Machine too slow: the type runs again on a new runner."
-              mkdir -p "$OUT/gate" && echo rejected > "$OUT/gate/$PERF_TYPE"
+              mkdir -p "$OUT/gate" && echo rejected > "$OUT/gate/rejected"
               echo "ok=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -232,7 +240,8 @@ jobs:
             exit 2
           fi
           echo "ok=true" >> "$GITHUB_OUTPUT"
-          if awk -v b="$bench" -v r="$ref" -v t="$GATE_TOLERANCE" 'BEGIN { exit !(b > r * (1 + t)) }'; then
+          if [[ "$SEED" != "true" ]] \
+            && awk -v b="$bench" -v r="$ref" -v t="$GATE_TOLERANCE" 'BEGIN { exit !(b > r * (1 + t)) }'; then
             seen="$(jq -r '[.history[][] | .machine // empty] | unique | join("; ")' "$OUT/baseline-in/baseline.json")"
             note "$line Faster machine than the baseline's: the run is not added to the baseline. This machine: $machine. Baseline machines: ${seen:-unknown}."
             echo "save=false" >> "$GITHUB_OUTPUT"
@@ -241,13 +250,13 @@ jobs:
             echo "save=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # The retry job looks for this artifact to know which types to run again.
+      # The retry job looks for this artifact to know which types (and seed runs) to run again.
       - name: Record the rejection
         if: steps.gate.outputs.ok == 'false'
         uses: actions/upload-artifact@v4
         with:
-          name: performance-gate-${{ github.run_id }}-${{ matrix.type }}
-          path: ${{ env.OUT }}/gate/${{ matrix.type }}
+          name: performance-gate-${{ github.run_id }}-${{ matrix.type }}-${{ matrix.run }}
+          path: ${{ env.OUT }}/gate/rejected
           retention-days: 1
 
       - name: Set up JDK 17
@@ -404,11 +413,11 @@ jobs:
         if: always() && steps.gate.outputs.ok == 'true'
         run: ./integration-tests/scripts/stack.sh down
 
-  # The types whose first machine failed the CPU benchmark gate.
+  # The types (and seed runs) whose first machine failed the CPU benchmark gate, as matrix entries.
   gate-rejections:
     name: Types to run again on a new runner
     needs: performance-regression
-    if: always() && inputs.seed != true
+    if: always()
     runs-on: ubuntu-latest
     outputs:
       types: ${{ steps.list.outputs.types }}
@@ -420,20 +429,20 @@ jobs:
         run: |
           types="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
             --jq "[.artifacts[].name | select(startswith(\"performance-gate-$GITHUB_RUN_ID-\"))
-                   | ltrimstr(\"performance-gate-$GITHUB_RUN_ID-\")]")"
+                   | ltrimstr(\"performance-gate-$GITHUB_RUN_ID-\") | split(\"-\")
+                   | {type: .[0], run: (.[1] | tonumber)}]")"
           echo "types=$types" >> "$GITHUB_OUTPUT"
           echo "Run again on a new runner: $types"
 
   # One more attempt per rejected type, each on a new runner; a second slow machine ends it.
   performance-regression-retry:
-    name: Compaction performance regression (${{ matrix.type }}, new runner)
+    name: Compaction performance regression (${{ matrix.type }}${{ inputs.seed && format(' {0}', matrix.run) || '' }}, new runner)
     needs: gate-rejections
     if: always() && needs.gate-rejections.result == 'success' && needs.gate-rejections.outputs.types != '[]'
     strategy:
       fail-fast: false
       matrix:
-        type: ${{ fromJSON(needs.gate-rejections.outputs.types) }}
-        run: [1]
+        include: ${{ fromJSON(needs.gate-rejections.outputs.types) }}
     runs-on: ${{ vars.PERF_RUNNER || 'ubuntu-latest' }}
     environment: integration-tests
     timeout-minutes: 120
@@ -442,7 +451,8 @@ jobs:
 
   # Master's one baseline. A push: each type's history from the job that ran it, only when every
   # type passed. The seed: the passing runs whose machine scored within GATE_TOLERANCE of the seed's
-  # median score, at least 3 and up to 5 per type (a failed seed job only leaves its run out).
+  # upper-quartile score (slow machines only score lower, so the median can be a slow machine's), at
+  # least 3 and up to 5 per type (a failed seed job only leaves its run out).
   save-baseline:
     name: Save the baseline
     needs: [performance-regression, gate-rejections, performance-regression-retry]
@@ -483,14 +493,13 @@ jobs:
         if: inputs.seed == true
         run: |
           jq -s --argjson tolerance "$GATE_TOLERANCE" '
-            def median: sort | if length % 2 == 1 then .[length / 2 | floor]
-                               else (.[length / 2 - 1] + .[length / 2]) / 2 end;
+            def upper_quartile: sort | .[length * 3 / 4 | floor];
             [.[] | .history | to_entries[] | .key as $type | .value[] | {type: $type, entry: .}] as $runs
-            | ([$runs[].entry.cpuBench | select(. != null)] | median) as $median
+            | ([$runs[].entry.cpuBench | select(. != null)] | upper_quartile) as $reference
             | {dataset: .[0].dataset,
                history: ($runs
                  | map(select(.entry.cpuBench != null
-                              and ((.entry.cpuBench / $median - 1) | fabs) <= $tolerance))
+                              and ((.entry.cpuBench / $reference - 1) | fabs) <= $tolerance))
                  | group_by(.type) | map({key: .[0].type, value: (map(.entry) | .[-5:])})
                  | from_entries)}' parts/*/baseline.json > baseline.json
           for type in MINOR MAJOR FULL; do
