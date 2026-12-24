@@ -1,0 +1,33 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Modified by Datazip Inc. in 2026
+
+# The performance test's Spark optimizer settings, merged over the sparkContainer's properties of
+# the integration-test stack's Fusion config (integration-tests/docker/fusion-config.overlay.yaml)
+# when stack.sh runs with TEST_SPARK_OPTIMIZER_PROPERTIES set to this file. The integration tests
+# keep their own settings.
+
+# as the Helm chart (helm/olake values.yaml): Full at SF 10 does not fit in 1g. 8g made the
+# performance test's tasks no faster than 4g; 4g leaves room for 4 executors on 32 GB
+spark-conf.spark.executor.memory: "4g"
+# the default 0.10 (409m) gets 4g executors OOMKilled at SF 50; ExecutorMemoryUtil and the
+# out-of-memory docs recommend 0.15 up to 6g
+spark-conf.spark.executor.memoryOverheadFactor: "0.15"
+# Keeps the pods of ended executors, so the perf tool can count the executors of a run after it
+# ends, and stack.sh logs collects their logs.
+spark-conf.spark.kubernetes.executor.deleteOnTermination: "false"

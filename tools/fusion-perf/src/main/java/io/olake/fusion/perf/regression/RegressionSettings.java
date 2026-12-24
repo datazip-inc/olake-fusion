@@ -34,6 +34,7 @@ public final class RegressionSettings {
   private final CompactionType type;
   private final long targetSizeBytes;
   private final Dataset dataset;
+  private final String runsLocation;
 
   private RegressionSettings(PerfConfig config) {
     this.margin = config.requirePositiveDouble("regression.margin");
@@ -45,6 +46,8 @@ public final class RegressionSettings {
         new Dataset(
             config.require("regression.dataset-metadata"),
             config.requireLong("regression.dataset-snapshot-id", 0));
+    String runs = config.get("regression.runs-location", null);
+    this.runsLocation = runs == null || runs.endsWith("/") ? runs : runs + "/";
   }
 
   /** Fails naming the first missing or invalid key. */
@@ -76,5 +79,13 @@ public final class RegressionSettings {
   /** The pre-built dataset to run on: its Sn metadata file and Sn snapshot id. */
   public Dataset dataset() {
     return dataset;
+  }
+
+  /**
+   * Where each run writes its data and metadata files ({@code <location><run id>-<type>/}), ending
+   * in "/"; null to write under the dataset's location.
+   */
+  public String runsLocation() {
+    return runsLocation;
   }
 }
