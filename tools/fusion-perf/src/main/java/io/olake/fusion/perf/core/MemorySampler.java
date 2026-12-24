@@ -131,6 +131,13 @@ public final class MemorySampler {
     }
   }
 
+  /** The samples taken since {@link #start}, oldest first, while sampling goes on. */
+  public List<Sample> samples() {
+    synchronized (samples) {
+      return List.copyOf(samples);
+    }
+  }
+
   private void sampleQuietly() {
     try {
       samples.add(sample());
