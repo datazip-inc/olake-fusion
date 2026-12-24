@@ -20,7 +20,6 @@
 
 package io.olake.fusion.optimizing.plan;
 
-import io.olake.fusion.optimizing.HealthScoreInfo;
 import io.olake.fusion.optimizing.OptimizingType;
 import org.apache.iceberg.ContentFile;
 import org.apache.iceberg.DataFile;
@@ -83,9 +82,6 @@ public interface PartitionEvaluator {
    * @return the OptimizingType
    */
   OptimizingType getOptimizingType();
-
-  /** Get health score info of this partition. */
-  HealthScoreInfo getHealthScore();
 
   /** Get the count of fragment files involved in optimizing. */
   int getFragmentFileCount();

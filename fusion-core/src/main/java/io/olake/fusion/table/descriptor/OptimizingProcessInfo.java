@@ -43,6 +43,10 @@ public class OptimizingProcessInfo {
   private FilesStatistics inputFiles;
   private FilesStatistics outputFiles;
   private Map<String, String> summary;
+  // health and table totals before the run was planned and after its commit was checked; null
+  // when not known (failed, skipped or expiry runs, or a commit not checked yet)
+  private RunHealthInfo before;
+  private RunHealthInfo after;
 
   public Long getTableId() {
     return tableId;
@@ -178,5 +182,21 @@ public class OptimizingProcessInfo {
 
   public void setSummary(Map<String, String> summary) {
     this.summary = summary;
+  }
+
+  public RunHealthInfo getBefore() {
+    return before;
+  }
+
+  public void setBefore(RunHealthInfo before) {
+    this.before = before;
+  }
+
+  public RunHealthInfo getAfter() {
+    return after;
+  }
+
+  public void setAfter(RunHealthInfo after) {
+    this.after = after;
   }
 }

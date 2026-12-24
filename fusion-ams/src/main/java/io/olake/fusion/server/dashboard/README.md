@@ -30,6 +30,7 @@ API tokens, uploaded files and the overview cache.
 | `ServerTableDescriptor` | Loads a table through its `ServerCatalog` and dispatches to the `FormatTableDescriptor` registered for its format | `CatalogManager`, `ServiceLoader<FormatTableDescriptor>`, `ThreadPools.getWorkerPool()` |
 | `MixedAndIcebergTableDescriptor` | The only `FormatTableDescriptor` (registered in `META-INF/services/io.olake.fusion.table.descriptor.FormatTableDescriptor`); `supportFormat()` returns only `ICEBERG`. Reads Iceberg metadata for details, snapshots, snapshot files, partitions, files, DDL history, tags/branches; reads optimizing processes and tasks from the database | Iceberg API, `TableStatCollector`, `DDLReverser` + `IcebergTableMetaExtract`, `TableProcessMapper`, `OptimizingProcessMapper` |
 | `OverviewManager` | Cache for the overview page: catalog/table counts, data size, CPU/memory history, status counts, top tables. Refreshed by a scheduler | `CatalogMetaMapper`, `TableRuntimeMapper`, `TableMetaMapper`, `OptimizerMapper` |
+| `TableListManager` | The tables list (API 2): filters, sorts and pages the in-memory table runtimes by a `TableListManager.Query`, and adds the last runs of the rows on the page | `TableRuntimeProvider`, `ServerTableDescriptor` |
 | `APITokenManager` | CRUD for API tokens (`api_tokens` via `ApiTokensMapper`) | `PersistentBase` |
 | `PlatformFileManager` | Stores uploaded files base64-encoded (`PlatformFileMapper`) | `PersistentBase` |
 | `JavalinJsonMapper` | Jackson mapper for Javalin, with `TableFormat` (de)serializers; a `String` result is written as-is | Jackson |
@@ -61,6 +62,13 @@ of** this method when the request has a `token` query parameter. See "Invariants
 - `ForbiddenException`: non-API paths get `index.html`; `/api/ams...` gets
   `ErrorResponse(403, "Please login first")`.
 - `SignatureCheckException`: `ErrorResponse(403, "Signature check failed")`.
+- `IllegalArgumentException` (a failed `Preconditions.checkArgument`) and `ValidationException`
+  (a query parameter of the wrong type): `ErrorResponse(400, e.getMessage())`.
+- `ObjectNotExistsException`: `ErrorResponse(404, e.getMessage())`.
+- `TableServiceUnavailableException` (the table service is not running: starting, not leader, or
+  stopping): `ErrorResponse(503, ...)` **with HTTP status 503**. Every other error is sent with
+  HTTP 200 and its code only in the body; OLake-UI's proxy treats only HTTP 400 and above as a
+  failure, so this one shows as an error with Retry instead of an empty list.
 - Anything else: `ErrorResponse(500, e.getMessage())`.
 - 404 and 500 without an exception get `"page not found!"` / `"internal error!"`
   (`httpServer.error` in `FusionServiceContainer`).
@@ -78,7 +86,8 @@ not an unkeyed table.
   snapshot) and format such as `Iceberg(V2)` (`decorateTableFormat`).
 - `getSnapshots`: walks ancestors of the ref's snapshot (default `main`), skips snapshots whose
   summary has `TRANSACTION_BEGIN_SIGNATURE`, filters by `OperationType` (`OPTIMIZING` means the
-  producer is `CommitMetaProducer.OPTIMIZE`), sorts newest first.
+  producer is `CommitMetaProducer.OPTIMIZE`), sorts newest first. `producer` in the response is a
+  `SnapshotWriter`: `FUSION`, `OLAKE_GO` or `EXTERNAL`.
 - `getSnapshotDetail`: added/removed data and delete files of one snapshot.
 - `getTablePartitions`: reads the `PARTITIONS` metadata table; on any error falls back to
   `collectPartitionsFromFileScan` (scans manifests). File size counts data files only.

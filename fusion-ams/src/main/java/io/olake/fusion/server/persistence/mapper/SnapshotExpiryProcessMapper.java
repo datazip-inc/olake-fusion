@@ -24,6 +24,7 @@ import io.olake.fusion.process.ProcessStatus;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.util.Map;
@@ -76,6 +77,12 @@ public interface SnapshotExpiryProcessMapper {
       @Param("tableId") Long tableId,
       @Param("failMessage") String failMessage,
       @Param("finishTime") long finishTime);
+
+  /** The newest of the table's expiry runs past its newest {@code keep}; null when none. */
+  @Select(
+      "SELECT process_id FROM snapshot_expiry_process WHERE table_id = #{tableId}"
+          + " ORDER BY process_id DESC LIMIT 1 OFFSET #{keep}")
+  Long selectNewestOverLimit(@Param("tableId") long tableId, @Param("keep") int keep);
 
   @Delete(
       "DELETE FROM snapshot_expiry_process WHERE process_id <= #{processId} AND table_id = #{tableId}")

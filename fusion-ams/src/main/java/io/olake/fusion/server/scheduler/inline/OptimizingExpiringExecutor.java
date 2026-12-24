@@ -27,7 +27,6 @@ import io.olake.fusion.server.persistence.mapper.SnapshotExpiryProcessMapper;
 import io.olake.fusion.server.persistence.mapper.TableProcessMapper;
 import io.olake.fusion.server.scheduler.PeriodicTableScheduler;
 import io.olake.fusion.server.table.TableService;
-import io.olake.fusion.server.utils.SnowflakeIdGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,13 +34,23 @@ public class OptimizingExpiringExecutor extends PeriodicTableScheduler {
   private static final Logger LOG = LoggerFactory.getLogger(OptimizingExpiringExecutor.class);
 
   private final Persistency persistency = new Persistency();
-  private final long keepTime;
-  private final long interval;
+  /**
+   * Each table keeps its newest 10,080 runs (one a minute for 7 days) with their tasks, and its
+   * newest 10,080 expiry runs; there is no time limit, so history is not lost on upgrade.
+   */
+  public static final int KEEP_RUNS = 7 * 24 * 60;
 
-  public OptimizingExpiringExecutor(TableService tableService, int keepDays, int intervalHours) {
+  private final long interval;
+  private final int keepRuns;
+
+  public OptimizingExpiringExecutor(TableService tableService, int intervalHours) {
+    this(tableService, intervalHours, KEEP_RUNS);
+  }
+
+  OptimizingExpiringExecutor(TableService tableService, int intervalHours, int keepRuns) {
     super(tableService, 1);
-    this.keepTime = keepDays * 24 * 60 * 60 * 1000L;
     this.interval = intervalHours * 60 * 60 * 1000L;
+    this.keepRuns = keepRuns;
   }
 
   @Override
@@ -71,37 +80,37 @@ public class OptimizingExpiringExecutor extends PeriodicTableScheduler {
 
   private class Persistency extends PersistentBase {
     public void doExpiring(TableRuntime tableRuntime) {
-      long expireTime = System.currentTimeMillis() - keepTime;
-      long minProcessId = SnowflakeIdGenerator.getMinSnowflakeId(expireTime);
-      doAsTransaction(
-          () ->
-              doAs(
-                  TableProcessMapper.class,
-                  mapper ->
-                      mapper.deleteBefore(tableRuntime.getTableIdentifier().getId(), minProcessId)),
-          () ->
-              doAs(
-                  OptimizingProcessMapper.class,
-                  mapper ->
-                      mapper.deleteProcessStateBefore(
-                          tableRuntime.getTableIdentifier().getId(), minProcessId)),
-          () ->
-              doAs(
-                  OptimizingProcessMapper.class,
-                  mapper ->
-                      mapper.deleteTaskRuntimesBefore(
-                          tableRuntime.getTableIdentifier().getId(), minProcessId)),
-          () ->
-              doAs(
-                  SnapshotExpiryProcessMapper.class,
-                  mapper ->
-                      mapper.deleteBefore(tableRuntime.getTableIdentifier().getId(), minProcessId)),
-          () ->
-              doAs(
-                  OptimizingProcessMapper.class,
-                  mapper ->
-                      mapper.deleteOptimizingQuotaBefore(
-                          tableRuntime.getTableIdentifier().getId(), minProcessId)));
+      long tableId = tableRuntime.getTableIdentifier().getId();
+      // the newest run to remove; every older one goes too
+      Long lastRun =
+          getAs(
+              TableProcessMapper.class, mapper -> mapper.selectNewestOverLimit(tableId, keepRuns));
+      if (lastRun != null) {
+        doAsTransaction(
+            () -> doAs(TableProcessMapper.class, mapper -> mapper.deleteBefore(tableId, lastRun)),
+            () ->
+                doAs(
+                    OptimizingProcessMapper.class,
+                    mapper -> mapper.deleteProcessStateBefore(tableId, lastRun)),
+            // these two delete below the id they are given
+            () ->
+                doAs(
+                    OptimizingProcessMapper.class,
+                    mapper -> mapper.deleteTaskRuntimesBefore(tableId, lastRun + 1)),
+            () ->
+                doAs(
+                    OptimizingProcessMapper.class,
+                    mapper -> mapper.deleteOptimizingQuotaBefore(tableId, lastRun + 1)));
+      }
+      Long lastExpiryRun =
+          getAs(
+              SnapshotExpiryProcessMapper.class,
+              mapper -> mapper.selectNewestOverLimit(tableId, keepRuns));
+      if (lastExpiryRun != null) {
+        doAs(
+            SnapshotExpiryProcessMapper.class,
+            mapper -> mapper.deleteBefore(tableId, lastExpiryRun));
+      }
     }
   }
 }

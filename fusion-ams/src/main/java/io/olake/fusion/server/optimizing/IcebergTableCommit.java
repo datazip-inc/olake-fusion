@@ -38,6 +38,7 @@ import org.apache.iceberg.DataFile;
 import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.RewriteFiles;
 import org.apache.iceberg.RowDelta;
+import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Transaction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -90,14 +91,20 @@ public class IcebergTableCommit {
     return !excludedDeleteFiles.contains(deleteFile);
   }
 
-  public void commit() throws OptimizingCommitException {
+  /**
+   * Commits the run's files.
+   *
+   * @return the snapshot this commit made, read from its own transaction so never one another
+   *     writer committed after it; null when nothing was committed
+   */
+  public Snapshot commit() throws OptimizingCommitException {
     List<TaskRuntime<RewriteStageTask>> successTasks =
         tasks.stream()
             .filter(task -> task.getStatus() == Status.SUCCESS)
             .collect(Collectors.toList());
     if (successTasks.isEmpty()) {
       LOG.info("No tasks to commit for table {}", table.id());
-      return;
+      return null;
     }
 
     long startTime = System.currentTimeMillis();
@@ -131,6 +138,7 @@ public class IcebergTableCommit {
               }
             });
     try {
+      Snapshot base = table.table().currentSnapshot();
       Transaction transaction = table.table().newTransaction();
       if (removedDeleteFiles.isEmpty() && !addedDeleteFiles.isEmpty()) {
         /* In order to avoid the validation in
@@ -149,6 +157,11 @@ public class IcebergTableCommit {
           "Successfully committed table {} in {} ms.",
           table.id(),
           System.currentTimeMillis() - startTime);
+      // the transaction's own metadata, as committed; the table may re-read the catalog
+      Snapshot committed = transaction.table().currentSnapshot();
+      return committed == null || (base != null && committed.snapshotId() == base.snapshotId())
+          ? null
+          : committed;
     } catch (Exception e) {
       LOG.warn("Failed to commit table {}.", table.id(), e);
       throw new OptimizingCommitException("unexpected commit error ", e);

@@ -34,6 +34,12 @@ public class TableProperties {
 
   private TableProperties() {}
 
+  /**
+   * OLake's writer keeps its two-phase-commit state in this property, so a table that has it was
+   * written by OLake. Fusion only reads it.
+   */
+  public static final String OLAKE_2PC = "olake_2pc";
+
   public static final String TABLE_PARTITION_PROPERTIES = "table.partition-properties";
 
   public static final String BASE_TABLE_MAX_TRANSACTION_ID = "base.table.max-transaction-id";

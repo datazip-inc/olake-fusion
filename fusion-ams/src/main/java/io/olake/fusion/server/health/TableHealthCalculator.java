@@ -1,0 +1,264 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * Modified by Datazip Inc. in 2026
+ */
+
+package io.olake.fusion.server.health;
+
+import io.olake.fusion.config.OptimizingConfig;
+import io.olake.fusion.table.HealthCheckResult;
+import io.olake.fusion.table.HealthCounts;
+import io.olake.fusion.table.TableHealth;
+import org.apache.iceberg.BaseTable;
+import org.apache.iceberg.DataFile;
+import org.apache.iceberg.DeleteFile;
+import org.apache.iceberg.HasTableOperations;
+import org.apache.iceberg.ManifestFile;
+import org.apache.iceberg.ManifestFiles;
+import org.apache.iceberg.ManifestReader;
+import org.apache.iceberg.Snapshot;
+import org.apache.iceberg.StaticTableOperations;
+import org.apache.iceberg.Table;
+import org.apache.iceberg.exceptions.ValidationException;
+import org.apache.iceberg.io.CloseableIterable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+/**
+ * Works out a table's health at one snapshot: every live file is counted, whole table, whether
+ * optimizing is on or off. A new snapshot is counted from the last result plus the files each
+ * snapshot since then added and removed; a full scan of every manifest is the fallback and runs at
+ * least once a day.
+ *
+ * <pre>
+ * added(check) = the check's latency − 1         e.g. position 0.25, equality 0.75
+ * latency      = 1 + Σ added(check)              1 + 0.25 + 0.75 = 2
+ * score        = 100 ÷ latency                   100 ÷ 2 = 50
+ * </pre>
+ */
+public class TableHealthCalculator {
+
+  private static final Logger LOG = LoggerFactory.getLogger(TableHealthCalculator.class);
+
+  private TableHealthCalculator() {}
+
+  /** Full scans are repeated at least this often, to correct any drift of incremental counts. */
+  public static final long FULL_SCAN_INTERVAL_MS = TimeUnit.DAYS.toMillis(1);
+
+  /** More new snapshots than this since the last result are counted with a full scan. */
+  public static final int MAX_INCREMENTAL_SNAPSHOTS = 1000;
+
+  /**
+   * Works out the table's health at {@code snapshot}. When {@code previous} can be carried forward
+   * (see {@link #incrementalPath}), only the manifests the new snapshots wrote are read, and the
+   * stored partitions they touched; otherwise every manifest is. {@code partitions} holds the
+   * partitions counted, to store after.
+   */
+  public static TableHealth calculate(
+      Table table,
+      Snapshot snapshot,
+      OptimizingConfig config,
+      long mustOlderThan,
+      int minCount,
+      long now,
+      TableHealth previous,
+      PartitionRows partitions) {
+    long targetSize = config.getTargetSize();
+    long fragmentSize = targetSize / config.getFragmentRatio();
+    long minTargetSize = (long) (targetSize * config.getMinTargetSizeRatio());
+
+    // empty counts with this check's size limits
+    HealthCounts fresh = new HealthCounts(targetSize, fragmentSize, minTargetSize);
+    HealthCounts counts = null;
+    long lastFullScanAt = now;
+    List<Snapshot> newSnapshots = incrementalPath(table, snapshot, previous, fresh, now);
+    if (newSnapshots != null) {
+      counts = addOn(previous.getCounts().copy(), table, previous, newSnapshots, partitions);
+      lastFullScanAt = previous.getLastFullScanAt();
+    }
+    boolean incremental = counts != null;
+    if (!incremental) {
+      counts = scan(table, snapshot, fresh, partitions);
+      // also when adding on fell back to a full scan
+      lastFullScanAt = now;
+    }
+    counts.setExpiredSnapshots(countExpiredSnapshots(table, mustOlderThan, minCount));
+
+    TableHealth health = score(counts);
+    health.setSnapshotId(snapshot.snapshotId());
+    health.setCheckedAt(now);
+    health.setLastFullScanAt(lastFullScanAt);
+    LOG.debug(
+        "Checked health of {} at snapshot {} ({}): score {}",
+        table.name(),
+        snapshot.snapshotId(),
+        incremental ? "incremental" : "full scan",
+        health.getScore());
+    return health;
+  }
+
+  /**
+   * The snapshots committed since {@code previous} was worked out, newest first (empty when the
+   * snapshot is the same), or null when a full scan is needed: no previous result or one stored
+   * before incremental checks, a size setting changed, the daily full scan is due, more than
+   * {@value #MAX_INCREMENTAL_SNAPSHOTS} new snapshots, or the previous snapshot is not an ancestor
+   * of this one (rollback, another branch) or a snapshot in between has expired.
+   */
+  static List<Snapshot> incrementalPath(
+      Table table, Snapshot snapshot, TableHealth previous, HealthCounts fresh, long now) {
+    if (previous == null
+        || !previous.getCounts().sameSizes(fresh)
+        || now - previous.getLastFullScanAt() >= FULL_SCAN_INTERVAL_MS) {
+      return null;
+    }
+    List<Snapshot> newSnapshots = new ArrayList<>();
+    Snapshot current = snapshot;
+    while (current.snapshotId() != previous.getSnapshotId()) {
+      newSnapshots.add(current);
+      if (newSnapshots.size() > MAX_INCREMENTAL_SNAPSHOTS || current.parentId() == null) {
+        return null;
+      }
+      current = table.snapshot(current.parentId());
+      if (current == null) {
+        return null;
+      }
+    }
+    return newSnapshots;
+  }
+
+  /**
+   * Adds on the files each new snapshot added and removed; reads only the manifests those snapshots
+   * wrote, and the stored partitions they touched ({@link PartitionRows#addOn}). Returns null when
+   * a full scan is needed.
+   */
+  private static HealthCounts addOn(
+      HealthCounts counts,
+      Table table,
+      TableHealth previous,
+      List<Snapshot> newSnapshots,
+      PartitionRows partitions) {
+    PartitionFileCounts change = new PartitionFileCounts();
+    for (Snapshot s : newSnapshots) {
+      for (DataFile file : s.addedDataFiles(table.io())) {
+        counts.add(file, 1);
+        change.add(table, counts, file, 1);
+      }
+      for (DataFile file : s.removedDataFiles(table.io())) {
+        counts.add(file, -1);
+        change.add(table, counts, file, -1);
+      }
+      s.addedDeleteFiles(table.io()).forEach(file -> counts.add(file, 1));
+      s.removedDeleteFiles(table.io()).forEach(file -> counts.add(file, -1));
+    }
+    if (counts.anyNegative()
+        || !partitions.addOn(change, previous.getSnapshotId(), counts)
+        || counts.anyNegative()) {
+      LOG.warn(
+          "Incremental health counts of {} cannot be added on; scanning in full", table.name());
+      return null;
+    }
+    return counts;
+  }
+
+  /**
+   * Counts every live file of the snapshot, and the data files of each partition, which replace the
+   * stored ones: reads all of its data and delete manifests.
+   */
+  static HealthCounts scan(
+      Table table, Snapshot snapshot, HealthCounts counts, PartitionRows rows) {
+    PartitionFileCounts partitions = new PartitionFileCounts();
+    for (ManifestFile manifest : snapshot.dataManifests(table.io())) {
+      try (ManifestReader<DataFile> reader =
+          ManifestFiles.read(manifest, table.io(), table.specs())) {
+        for (DataFile file : reader) {
+          counts.add(file, 1);
+          partitions.add(table, counts, file, 1);
+        }
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    }
+    for (ManifestFile manifest : snapshot.deleteManifests(table.io())) {
+      try (CloseableIterable<DeleteFile> reader =
+          ManifestFiles.readDeleteManifest(manifest, table.io(), table.specs())) {
+        for (DeleteFile file : reader) {
+          counts.add(file, 1);
+        }
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    }
+    rows.replaceAll(partitions, counts);
+    return counts;
+  }
+
+  /**
+   * Snapshots Fusion's snapshot expiry would remove now: a dry run of the same expiry ({@code
+   * retainLast(minCount)}, {@code expireOlderThan(mustOlderThan)}), so snapshots held by branches
+   * and tags, and those their retention settings keep, are not counted. Runs on the loaded
+   * metadata: no catalog call, no commit.
+   */
+  public static long countExpiredSnapshots(Table table, long mustOlderThan, int minCount) {
+    Table loaded =
+        table instanceof HasTableOperations
+            ? new BaseTable(
+                new StaticTableOperations(
+                    ((HasTableOperations) table).operations().current(), table.io()),
+                table.name())
+            : table;
+    try {
+      return loaded
+          .expireSnapshots()
+          .retainLast(Math.max(minCount, 1))
+          .expireOlderThan(mustOlderThan)
+          .cleanExpiredFiles(false)
+          .apply()
+          .size();
+    } catch (ValidationException e) {
+      // gc.enabled=false: expiry cannot remove anything
+      return 0;
+    }
+  }
+
+  static TableHealth score(HealthCounts counts) {
+    List<HealthCheckResult> checks =
+        Arrays.stream(HealthCheckType.values())
+            .map(check -> check.evaluate(counts))
+            .collect(Collectors.toList());
+
+    double addedLatency = checks.stream().mapToDouble(HealthCheckResult::getAddedLatency).sum();
+    int score = (int) Math.round(100 / (1 + addedLatency));
+    boolean anyCritical =
+        checks.stream().anyMatch(c -> HealthStatus.CRITICAL.equals(c.getStatus()));
+
+    TableHealth health = new TableHealth();
+    health.setScore(score);
+    health.setStatus(HealthStatus.ofScore(score, anyCritical));
+    health.setChecks(checks);
+    health.setCounts(counts);
+    return health;
+  }
+}

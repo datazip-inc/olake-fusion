@@ -64,8 +64,23 @@ public interface FormatTableDescriptor {
       FusionTable fusionTable, String partition, Integer specId);
 
   /** Get the paged optimizing process information of the {@link FusionTable} and total size. */
+  default Pair<List<OptimizingProcessInfo>, Integer> getOptimizingProcessesInfo(
+      FusionTable fusionTable, String type, ProcessStatus status, int limit, int offset) {
+    return getOptimizingProcessesInfo(fusionTable, type, status, null, null, limit, offset);
+  }
+
+  /**
+   * Same as above, also filtered on runs started at or after {@code startedAfter} (epoch ms) and on
+   * one {@code processId}; either may be null.
+   */
   Pair<List<OptimizingProcessInfo>, Integer> getOptimizingProcessesInfo(
-      FusionTable fusionTable, String type, ProcessStatus status, int limit, int offset);
+      FusionTable fusionTable,
+      String type,
+      ProcessStatus status,
+      Long startedAfter,
+      Long processId,
+      int limit,
+      int offset);
 
   /** Return the optimizing types of the {@link FusionTable} is supported. */
   Map<String, String> getTableOptimizingTypes(FusionTable fusionTable);

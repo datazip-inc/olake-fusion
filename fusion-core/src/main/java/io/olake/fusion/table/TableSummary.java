@@ -23,27 +23,18 @@ package io.olake.fusion.table;
 public class TableSummary {
   private long totalFileSize = 0L;
   private int totalFileCount = 0;
-  // -1 means not calculated
-  private int healthScore = -1;
-  private int smallFileScore = 0;
-  private int equalityDeleteScore = 0;
-  private int positionalDeleteScore = 0;
   private long pendingFileSize = 0L;
   private int pendingFileCount = 0;
-  // the snapshot the health score was calculated on, -1 means not calculated
-  private long healthScoreSnapshotId = -1L;
+  // the latest health result, null until the table is checked
+  private TableHealth health;
 
   public TableSummary copy() {
     TableSummary summary = new TableSummary();
     summary.setTotalFileSize(this.totalFileSize);
     summary.setTotalFileCount(this.totalFileCount);
-    summary.setHealthScore(this.healthScore);
-    summary.setSmallFileScore(this.smallFileScore);
-    summary.setEqualityDeleteScore(this.equalityDeleteScore);
-    summary.setPositionalDeleteScore(this.positionalDeleteScore);
     summary.setPendingFileSize(this.pendingFileSize);
     summary.setPendingFileCount(this.pendingFileCount);
-    summary.setHealthScoreSnapshotId(this.healthScoreSnapshotId);
+    summary.setHealth(this.health);
     return summary;
   }
 
@@ -63,38 +54,6 @@ public class TableSummary {
     this.totalFileCount = totalFileCount;
   }
 
-  public int getHealthScore() {
-    return healthScore;
-  }
-
-  public void setHealthScore(int healthScore) {
-    this.healthScore = healthScore;
-  }
-
-  public int getSmallFileScore() {
-    return smallFileScore;
-  }
-
-  public void setSmallFileScore(int smallFileScore) {
-    this.smallFileScore = smallFileScore;
-  }
-
-  public int getEqualityDeleteScore() {
-    return equalityDeleteScore;
-  }
-
-  public void setEqualityDeleteScore(int equalityDeleteScore) {
-    this.equalityDeleteScore = equalityDeleteScore;
-  }
-
-  public int getPositionalDeleteScore() {
-    return positionalDeleteScore;
-  }
-
-  public void setPositionalDeleteScore(int positionalDeleteScore) {
-    this.positionalDeleteScore = positionalDeleteScore;
-  }
-
   public long getPendingFileSize() {
     return pendingFileSize;
   }
@@ -111,11 +70,11 @@ public class TableSummary {
     this.pendingFileCount = pendingFileCount;
   }
 
-  public long getHealthScoreSnapshotId() {
-    return healthScoreSnapshotId;
+  public TableHealth getHealth() {
+    return health;
   }
 
-  public void setHealthScoreSnapshotId(long healthScoreSnapshotId) {
-    this.healthScoreSnapshotId = healthScoreSnapshotId;
+  public void setHealth(TableHealth health) {
+    this.health = health;
   }
 }

@@ -28,19 +28,29 @@ import io.olake.fusion.api.CatalogMeta;
 import io.olake.fusion.api.OptimizingService;
 import io.olake.fusion.client.OptimizingClientPools;
 import io.olake.fusion.config.Configurations;
+import io.olake.fusion.exception.ObjectNotExistsException;
 import io.olake.fusion.process.ProcessStatus;
 import io.olake.fusion.server.catalog.CatalogManager;
 import io.olake.fusion.server.catalog.ServerCatalog;
 import io.olake.fusion.server.dashboard.ServerTableDescriptor;
+import io.olake.fusion.server.dashboard.TableListManager;
 import io.olake.fusion.server.dashboard.model.TableMeta;
 import io.olake.fusion.server.dashboard.model.TableOperation;
 import io.olake.fusion.server.dashboard.response.OkResponse;
 import io.olake.fusion.server.dashboard.response.PageResult;
 import io.olake.fusion.server.dashboard.utils.AmsUtil;
+import io.olake.fusion.server.dashboard.utils.CommonUtil;
+import io.olake.fusion.server.dashboard.utils.HealthInfoUtil;
+import io.olake.fusion.server.health.HealthHistoryStore;
+import io.olake.fusion.server.health.HealthStatus;
 import io.olake.fusion.server.optimizing.OptimizingStatus;
 import io.olake.fusion.server.persistence.TableRuntimeMeta;
 import io.olake.fusion.server.process.TableProcessMeta;
+import io.olake.fusion.server.scheduler.inline.InlineTableExecutors;
+import io.olake.fusion.server.scheduler.inline.TableHealthScoreExecutor;
+import io.olake.fusion.server.table.DefaultTableRuntime;
 import io.olake.fusion.server.table.TableManager;
+import io.olake.fusion.server.table.TableRuntimeProvider;
 import io.olake.fusion.table.TableIdentifier;
 import io.olake.fusion.table.descriptor.ConsumerInfo;
 import io.olake.fusion.table.descriptor.DDLInfo;
@@ -53,7 +63,6 @@ import io.olake.fusion.table.descriptor.PartitionFileBaseInfo;
 import io.olake.fusion.table.descriptor.ServerTableMeta;
 import io.olake.fusion.table.descriptor.TableSummary;
 import io.olake.fusion.table.descriptor.TagOrBranchInfo;
-import org.apache.amoro.shade.guava32.com.google.common.base.Function;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
 import org.apache.amoro.shade.thrift.org.apache.thrift.TException;
 import org.apache.commons.lang3.StringUtils;
@@ -68,26 +77,41 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 /** The controller that handles table requests. */
 public class TableController {
   private static final Logger LOG = LoggerFactory.getLogger(TableController.class);
+  /** How long a refresh waits for the check, to stay inside the proxy's timeout. */
+  static final long REFRESH_WAIT_MS = TimeUnit.SECONDS.toMillis(10);
+
+  private static final Set<Integer> HISTORY_DAYS = Set.of(1, 3, 7);
+  private static final int MAX_PAGE_SIZE = 500;
 
   private final CatalogManager catalogManager;
   private final TableManager tableManager;
   private final ServerTableDescriptor tableDescriptor;
   private final Configurations serviceConfig;
+  private final TableRuntimeProvider tableRuntimeProvider;
+  private final TableListManager tableListManager;
 
   public TableController(
       CatalogManager catalogManager,
       TableManager tableManager,
       ServerTableDescriptor tableDescriptor,
-      Configurations serviceConfig) {
+      Configurations serviceConfig,
+      TableRuntimeProvider tableRuntimeProvider,
+      TableListManager tableListManager) {
     this.catalogManager = catalogManager;
     this.tableManager = tableManager;
     this.tableDescriptor = tableDescriptor;
     this.serviceConfig = serviceConfig;
+    this.tableRuntimeProvider = tableRuntimeProvider;
+    this.tableListManager = tableListManager;
   }
 
   /**
@@ -96,11 +120,13 @@ public class TableController {
    * @param ctx - context for handling the request and response
    */
   public void getTableDetail(Context ctx) {
+    ctx.json(
+        OkResponse.of(
+            tableDetail(ctx.pathParam("catalog"), ctx.pathParam("db"), ctx.pathParam("table"))));
+  }
 
-    String catalog = ctx.pathParam("catalog");
-    String database = ctx.pathParam("db");
-    String tableName = ctx.pathParam("table");
-
+  /** The /details response: the table's metadata, its optimizing status and its stored health. */
+  private ServerTableMeta tableDetail(String catalog, String database, String tableName) {
     Preconditions.checkArgument(
         StringUtils.isNotBlank(catalog)
             && StringUtils.isNotBlank(database)
@@ -126,20 +152,26 @@ public class TableController {
         }
         io.olake.fusion.table.TableSummary summary = tableRuntimeMeta.getTableSummary();
         if (summary != null) {
-          tableSummary.setHealthScore(summary.getHealthScore());
-          tableSummary.setSmallFileScore(summary.getSmallFileScore());
-          tableSummary.setEqualityDeleteScore(summary.getEqualityDeleteScore());
-          tableSummary.setPositionalDeleteScore(summary.getPositionalDeleteScore());
+          serverTableMeta.setHealth(HealthInfoUtil.toInfo(summary.getHealth()));
+          if (summary.getHealth() != null) {
+            tableSummary.setHealthScore(summary.getHealth().getScore());
+          }
         }
       }
     } else {
       tableSummary.setOptimizingStatus(OptimizingStatus.IDLE.name());
     }
-    ctx.json(OkResponse.of(serverTableMeta));
+    if (serverTableMeta.getHealth() == null) {
+      serverTableMeta.setHealth(HealthInfoUtil.toInfo(null));
+    }
+    return serverTableMeta;
   }
 
   /**
-   * get list of optimizing processes.
+   * get list of optimizing processes. {@code type} and {@code status} as before ({@code type}
+   * omitted returns every run, expiry runs included); {@code days} keeps runs started in the last N
+   * days, {@code processId} one run (404 when it is unknown or no longer kept). Each run has health
+   * before and after.
    *
    * @param ctx - context for handling the request and response
    */
@@ -158,22 +190,114 @@ public class TableController {
     String status = ctx.queryParam("status");
     Integer page = ctx.queryParamAsClass("page", Integer.class).getOrDefault(1);
     Integer pageSize = ctx.queryParamAsClass("pageSize", Integer.class).getOrDefault(20);
+    Integer days = intParam(ctx, "days");
+    // a string in the API: anything that is not a run id is an unknown run
+    String processIdParam = ctx.queryParam("processId");
+    Long processId = null;
+    if (StringUtils.isNotBlank(processIdParam)) {
+      try {
+        processId = Long.parseLong(processIdParam.trim());
+      } catch (NumberFormatException e) {
+        throw new ObjectNotExistsException("Process " + processIdParam);
+      }
+    }
 
     int offset = (page - 1) * pageSize;
     int limit = pageSize;
     Preconditions.checkArgument(offset >= 0, "offset[%s] must >= 0", offset);
     Preconditions.checkArgument(limit >= 0, "limit[%s] must >= 0", limit);
+    Preconditions.checkArgument(days == null || days > 0, "invalid days: %s", days);
+    Long startedAfter =
+        days == null ? null : System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days);
 
     TableIdentifier tableIdentifier = TableIdentifier.of(catalog, db, table);
     ProcessStatus processStatus =
         StringUtils.isBlank(status) ? null : ProcessStatus.valueOf(status);
     Pair<List<OptimizingProcessInfo>, Integer> optimizingProcessesInfo =
         tableDescriptor.getOptimizingProcessesInfo(
-            tableIdentifier.buildTableIdentifier(), type, processStatus, limit, offset);
+            tableIdentifier.buildTableIdentifier(),
+            type,
+            processStatus,
+            startedAfter,
+            processId,
+            limit,
+            offset);
     List<OptimizingProcessInfo> result = optimizingProcessesInfo.getLeft();
     int total = optimizingProcessesInfo.getRight();
+    if (processId != null && total == 0) {
+      throw new ObjectNotExistsException("Process " + processId);
+    }
 
     ctx.json(OkResponse.of(PageResult.of(result, total)));
+  }
+
+  /**
+   * The in-memory runtime of the table in the request path; ObjectNotExistsException (404) when
+   * Fusion does not have the table or has not synced it yet.
+   */
+  private DefaultTableRuntime tableRuntime(Context ctx) {
+    TableIdentifier table =
+        TableIdentifier.of(ctx.pathParam("catalog"), ctx.pathParam("db"), ctx.pathParam("table"));
+    ServerTableIdentifier identifier =
+        tableManager.getServerTableIdentifier(table.buildTableIdentifier());
+    DefaultTableRuntime runtime =
+        identifier == null ? null : tableRuntimeProvider.getRuntime(identifier.getId());
+    if (runtime == null) {
+      throw new ObjectNotExistsException("Table " + table);
+    }
+    return runtime;
+  }
+
+  /**
+   * Health over time: the score and every check's value at every checked snapshot of the last 1, 3
+   * or 7 days, oldest first, with the compaction runs that committed them.
+   *
+   * @param ctx - context for handling the request and response
+   */
+  public void getHealthHistory(Context ctx) {
+    Integer daysParam = intParam(ctx, "days");
+    int days = daysParam == null ? 7 : daysParam;
+    Preconditions.checkArgument(HISTORY_DAYS.contains(days), "days must be 1, 3 or 7: %s", days);
+
+    DefaultTableRuntime runtime = tableRuntime(ctx);
+    long tableId = runtime.getTableIdentifier().getId();
+    long from = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days);
+    HealthHistoryStore store = HealthHistoryStore.getInstance();
+    ctx.json(
+        OkResponse.of(
+            HealthInfoUtil.toHistory(
+                store.rowsSince(tableId, from),
+                store.runsBySnapshot(tableId, from),
+                store.failedRunsSince(tableId, from),
+                runtime.isOlakeCreated())));
+  }
+
+  /**
+   * Refreshes the table now and returns its /details. Its settings are reloaded from its properties
+   * (optimizing on or off, crons, target size, snapshot expiry), so a change saved just before
+   * shows in the tables list at once; then its health is checked, waiting up to 10 seconds. A check
+   * that takes longer keeps running and is stored when done; the response then has the health
+   * stored before, with its older {@code checkedAt}. A second refresh while a check runs waits on
+   * the same check.
+   *
+   * @param ctx - context for handling the request and response
+   */
+  public void refreshTable(Context ctx) throws Exception {
+    DefaultTableRuntime runtime = tableRuntime(ctx);
+    TableHealthScoreExecutor executor =
+        InlineTableExecutors.getInstance().getTableHealthScoreExecutor();
+    Preconditions.checkState(executor != null, "health checks are not running");
+
+    try {
+      executor.checkAsync(runtime).get(REFRESH_WAIT_MS, TimeUnit.MILLISECONDS);
+    } catch (TimeoutException e) {
+      // still checking: answer with the health stored so far
+    } catch (ExecutionException e) {
+      throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+    }
+    ctx.json(
+        OkResponse.of(
+            tableDetail(ctx.pathParam("catalog"), ctx.pathParam("db"), ctx.pathParam("table"))));
   }
 
   public void getOptimizingTypes(Context ctx) {
@@ -295,7 +419,7 @@ public class TableController {
   }
 
   /**
-   * get file list of some partition.
+   * get file list of some partition, or of the whole table when specId is left out.
    *
    * @param ctx - context for handling the request and response
    */
@@ -305,13 +429,26 @@ public class TableController {
     String table = ctx.pathParam("table");
     String partition = ctx.pathParam("partition");
 
-    Integer specId = ctx.queryParamAsClass("specId", Integer.class).getOrDefault(0);
+    // without specId the whole table is listed and partition is ignored
+    Integer specId = ctx.queryParamAsClass("specId", Integer.class).getOrDefault(null);
     Integer page = ctx.queryParamAsClass("page", Integer.class).getOrDefault(1);
     Integer pageSize = ctx.queryParamAsClass("pageSize", Integer.class).getOrDefault(20);
+    // optional sort=fileSize with order=asc|desc (default desc); left out keeps today's order
+    String sort = StringUtils.trimToNull(ctx.queryParam("sort"));
+    Preconditions.checkArgument(
+        sort == null || "fileSize".equals(sort), "sort must be fileSize: %s", sort);
+    String order = StringUtils.defaultIfBlank(ctx.queryParam("order"), "desc");
+    Preconditions.checkArgument(
+        "asc".equals(order) || "desc".equals(order), "order must be asc or desc: %s", order);
 
     List<PartitionFileBaseInfo> partitionFileBaseInfos =
         tableDescriptor.getTableFile(
             TableIdentifier.of(catalog, db, table).buildTableIdentifier(), partition, specId);
+    if (sort != null) {
+      Comparator<PartitionFileBaseInfo> bySize =
+          Comparator.comparingLong(PartitionFileBaseInfo::getFileSize);
+      partitionFileBaseInfos.sort("asc".equals(order) ? bySize : bySize.reversed());
+    }
     int offset = (page - 1) * pageSize;
     PageResult<PartitionFileBaseInfo> amsPageResult =
         PageResult.of(partitionFileBaseInfos, offset, pageSize);
@@ -342,11 +479,90 @@ public class TableController {
   }
 
   /**
-   * get table list of catalog.db.
+   * Every table across catalogs with its health, filtered, sorted and paged on the server; see
+   * {@link TableListManager}.
    *
    * @param ctx - context for handling the request and response
    */
   public void getTableList(Context ctx) {
+    Set<String> catalogs = CommonUtil.commaList(ctx.queryParam("catalog"));
+    Set<String> databases = CommonUtil.commaList(ctx.queryParam("db"));
+    String search = StringUtils.trimToNull(ctx.queryParam("search"));
+    Set<String> statuses = CommonUtil.commaList(ctx.queryParam("status"));
+    List<String> healthStatuses =
+        List.of(HealthStatus.HEALTHY, HealthStatus.WARNING, HealthStatus.CRITICAL);
+    Preconditions.checkArgument(
+        healthStatuses.containsAll(statuses),
+        "status must be one of %s: %s",
+        healthStatuses,
+        statuses);
+    Boolean optimizing = ctx.queryParamAsClass("optimizing", Boolean.class).getOrDefault(null);
+    String source = StringUtils.trimToNull(ctx.queryParam("source"));
+    Preconditions.checkArgument(
+        source == null || "olake".equals(source) || "external".equals(source),
+        "source must be olake or external: %s",
+        source);
+    String sort = StringUtils.defaultIfBlank(ctx.queryParam("sort"), "healthScore");
+    Preconditions.checkArgument(
+        "healthScore".equals(sort) || "dataSize".equals(sort),
+        "sort must be healthScore or dataSize: %s",
+        sort);
+    String order = StringUtils.defaultIfBlank(ctx.queryParam("order"), "asc");
+    Preconditions.checkArgument(
+        "asc".equals(order) || "desc".equals(order), "order must be asc or desc: %s", order);
+    Set<String> include = CommonUtil.commaList(ctx.queryParam("include"));
+    Preconditions.checkArgument(
+        include.stream().allMatch("problems"::equals), "include must be problems: %s", include);
+    int page = ctx.queryParamAsClass("page", Integer.class).getOrDefault(1);
+    int pageSize = ctx.queryParamAsClass("pageSize", Integer.class).getOrDefault(50);
+    Preconditions.checkArgument(page >= 1, "page must be 1 or more");
+    Preconditions.checkArgument(
+        pageSize >= 1 && pageSize <= MAX_PAGE_SIZE,
+        "pageSize must be between 1 and %s",
+        MAX_PAGE_SIZE);
+
+    TableListManager.Query query =
+        new TableListManager.Query(
+            catalogs,
+            databases,
+            search,
+            statuses,
+            optimizing,
+            source == null ? null : "olake".equals(source),
+            "dataSize".equals(sort),
+            "desc".equals(order),
+            include.contains("problems"),
+            page,
+            pageSize);
+    ctx.json(OkResponse.of(tableListManager.listTables(query)));
+  }
+
+  /**
+   * An optional whole-number query parameter; null when it is absent. Read here rather than with
+   * Javalin's typed parameters, so a value that is not a number gets a 400 in the API's error
+   * format.
+   */
+  private static Integer intParam(Context ctx, String name) {
+    String value = StringUtils.trimToNull(ctx.queryParam(name));
+    if (value == null) {
+      return null;
+    }
+    try {
+      return Integer.valueOf(value);
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(name + " must be a whole number: " + value);
+    }
+  }
+
+  /**
+   * get table list of catalog.db, as before the Tables page: names and types only.
+   *
+   * @deprecated use {@code GET /api/ams/v1/tables?catalog=&db=}; kept for one release for clients
+   *     of the old API.
+   * @param ctx - context for handling the request and response
+   */
+  @Deprecated
+  public void getDatabaseTableList(Context ctx) {
     String catalog = ctx.pathParam("catalog");
     String db = ctx.pathParam("db");
     String keywords = ctx.queryParam("keywords");
@@ -355,37 +571,24 @@ public class TableController {
         "catalog.database can not be empty in any element");
 
     ServerCatalog serverCatalog = catalogManager.getServerCatalog(catalog);
-    Function<TableFormat, String> formatToType =
-        format -> {
-          if (TableFormat.ICEBERG.equals(format)) {
-            return TableMeta.TableType.ICEBERG.toString();
-          } else {
-            return String.valueOf(format);
-          }
-        };
-
     List<TableMeta> tables =
         serverCatalog.listTables(db).stream()
             .map(
                 idWithFormat ->
                     new TableMeta(
                         idWithFormat.getIdentifier().getTableName(),
-                        formatToType.apply(idWithFormat.getTableFormat())))
+                        TableFormat.ICEBERG.equals(idWithFormat.getTableFormat())
+                            ? TableMeta.TableType.ICEBERG.toString()
+                            : String.valueOf(idWithFormat.getTableFormat())))
             // Sort by table format and table name
             .sorted(
-                (table1, table2) -> {
-                  if (Objects.equals(table1.getType(), table2.getType())) {
-                    return table1.getName().compareTo(table2.getName());
-                  } else {
-                    return table1.getType().compareTo(table2.getType());
-                  }
-                })
+                (table1, table2) ->
+                    Objects.equals(table1.getType(), table2.getType())
+                        ? table1.getName().compareTo(table2.getName())
+                        : table1.getType().compareTo(table2.getType()))
+            .filter(t -> StringUtils.isBlank(keywords) || t.getName().contains(keywords))
             .collect(Collectors.toList());
-    ctx.json(
-        OkResponse.of(
-            tables.stream()
-                .filter(t -> StringUtils.isBlank(keywords) || t.getName().contains(keywords))
-                .collect(Collectors.toList())));
+    ctx.json(OkResponse.of(tables));
   }
 
   /**
