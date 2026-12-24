@@ -95,16 +95,25 @@ public class OverviewSummary {
     private long healthy;
     private long warning;
     private long critical;
+    // tables with no health yet; not in tableCnt
+    private long notDetermined;
     private long optimizingOff;
     // null when no counted table has been checked yet
     private Long checkedAt;
 
     public Health() {}
 
-    public Health(long healthy, long warning, long critical, long optimizingOff, Long checkedAt) {
+    public Health(
+        long healthy,
+        long warning,
+        long critical,
+        long notDetermined,
+        long optimizingOff,
+        Long checkedAt) {
       this.healthy = healthy;
       this.warning = warning;
       this.critical = critical;
+      this.notDetermined = notDetermined;
       this.optimizingOff = optimizingOff;
       this.checkedAt = checkedAt;
     }
@@ -131,6 +140,14 @@ public class OverviewSummary {
 
     public void setCritical(long critical) {
       this.critical = critical;
+    }
+
+    public long getNotDetermined() {
+      return notDetermined;
+    }
+
+    public void setNotDetermined(long notDetermined) {
+      this.notDetermined = notDetermined;
     }
 
     public long getOptimizingOff() {

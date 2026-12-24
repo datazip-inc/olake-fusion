@@ -137,7 +137,7 @@ List endpoints take `page` (default 1) and `pageSize` (default 20) and return `P
 | `GET /files/{fileId}` | `downloadFile` | raw bytes | |
 | `GET /settings/system` | `SettingController.getSystemSetting` | all config keys sorted; `admin-password` and the DB password masked | |
 | `GET /settings/containers` | `getContainerSetting` | containers with their groups | |
-| `GET /overview/summary`, `/resource?startTime=`, `/optimizing`, `/dataSize?startTime=`, `/top?order=&orderBy=&limit=` | `OverviewController` | cached overview data; `orderBy` is `tableSize`, `fileCount` or `healthScore` | |
+| `GET /overview/summary`, `/resource?startTime=`, `/optimizing`, `/dataSize?startTime=`, `/top?order=&orderBy=&limit=` | `OverviewController` | cached overview data; `orderBy` is `tableSize`, `fileCount` or `healthScore`; the summary counts only tables with a health, the rest are in `health.notDetermined` | |
 | `GET /health/status` | `HealthCheckController.healthCheck` | `{"ams_ha_state": haState}` (key `AmsServiceMetrics.AMS_HA_STATE_NAME`) | |
 | `GET /versionInfo` | `VersionController.getVersionInfo` | `VersionInfo {version, commitTime}` | forwarded if called; `CLAUDE.md` uses it to check the forwarder |
 | `PUT /telemetry/install-id` | `TelemetryController.setInstallId` | `{install_id}`; id must match `[A-Za-z0-9_-]+`, at most 128 chars | |

@@ -44,7 +44,7 @@ public class TestOverviewSummaryApi extends HealthApiTestBase {
     Table deletes = createTable("demo", "deletes", false, SMALL_TARGET);
     append(deletes, 0, 1, 50);
     equalityDeletes(deletes, IntStream.range(0, 10).toArray());
-    // never checked: in tableCnt, in no tier
+    // never checked: only in notDetermined
     append(createTable("demo", "unchecked"), 0, 1, 10);
     // optimizing off
     Map<String, String> off = new HashMap<>(SMALL_TARGET);
@@ -62,17 +62,22 @@ public class TestOverviewSummaryApi extends HealthApiTestBase {
     Assert.assertEquals(2, health.get("healthy").asInt());
     Assert.assertEquals(0, health.get("warning").asInt());
     Assert.assertEquals(1, health.get("critical").asInt());
+    Assert.assertEquals(1, health.get("notDetermined").asInt());
     Assert.assertEquals(1, health.get("optimizingOff").asInt());
     Assert.assertEquals("oldest check", first.getCheckedAt(), health.get("checkedAt").asLong());
-    Assert.assertEquals(4, summary.get("tableCnt").asInt());
+    Assert.assertEquals(3, summary.get("tableCnt").asInt());
     Assert.assertEquals(1, summary.get("catalogCnt").asInt());
 
     long listedSize = 0;
     for (JsonNode row : get("/api/ams/v1/tables").result().get("list")) {
-      listedSize += row.get("dataSize").asLong();
+      if (!"NOT_DETERMINED".equals(row.get("healthStatus").asText())) {
+        listedSize += row.get("dataSize").asLong();
+      }
     }
     Assert.assertEquals(
-        "tableTotalSize = Σ dataSize", listedSize, summary.get("tableTotalSize").asLong());
+        "tableTotalSize = Σ dataSize of the checked tables",
+        listedSize,
+        summary.get("tableTotalSize").asLong());
   }
 
   @Test

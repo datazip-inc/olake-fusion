@@ -124,11 +124,15 @@ public class OverviewController {
 
   /**
    * Lake summary: catalog, table and size counts, optimizer resources, and tables per health tier.
-   * With {@code catalog} (a comma list), every count covers only those catalogs.
+   * With {@code catalog} (a comma list), every count covers only those catalogs. Tables with no
+   * health yet (never checked, or their metadata cannot be read) are only in {@code
+   * health.notDetermined}, so the tiers add up to the table count.
    */
   public void getSummary(Context ctx) {
     Set<String> catalogs = CommonUtil.commaList(ctx.queryParam("catalog"));
-    List<DefaultTableRuntime> tables = tableRuntimeProvider.listIcebergRuntimes(catalogs);
+    List<DefaultTableRuntime> allTables = tableRuntimeProvider.listIcebergRuntimes(catalogs);
+    List<DefaultTableRuntime> tables =
+        allTables.stream().filter(t -> t.getTableHealth() != null).collect(Collectors.toList());
     int catalogCount =
         catalogs.isEmpty()
             ? catalogManager.listCatalogMetas().size()
@@ -142,7 +146,7 @@ public class OverviewController {
             totalDataSize,
             manager.getTotalCpu(),
             manager.getTotalMemory());
-    overviewSummary.setHealth(HealthInfoUtil.summary(tables));
+    overviewSummary.setHealth(HealthInfoUtil.summary(tables, allTables.size() - tables.size()));
     ctx.json(OkResponse.of(overviewSummary));
   }
 

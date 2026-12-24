@@ -73,8 +73,14 @@ public final class HealthInfoUtil {
         metrics(health.getCounts()));
   }
 
-  /** Tables per health tier, with optimizing off, and the oldest check among the tables. */
-  public static OverviewSummary.Health summary(List<DefaultTableRuntime> tables) {
+  /**
+   * Tables per health tier, with optimizing off, and the oldest check among the tables.
+   *
+   * @param tables the tables that have a health
+   * @param notDetermined how many tables were left out because they have none
+   */
+  public static OverviewSummary.Health summary(
+      List<DefaultTableRuntime> tables, long notDetermined) {
     Map<String, Long> byStatus =
         tables.stream()
             .collect(
@@ -91,6 +97,7 @@ public final class HealthInfoUtil {
         byStatus.getOrDefault(HealthStatus.HEALTHY, 0L),
         byStatus.getOrDefault(HealthStatus.WARNING, 0L),
         byStatus.getOrDefault(HealthStatus.CRITICAL, 0L),
+        notDetermined,
         tables.stream().filter(t -> !t.getOptimizingConfig().isEnabled()).count(),
         oldestCheck);
   }
