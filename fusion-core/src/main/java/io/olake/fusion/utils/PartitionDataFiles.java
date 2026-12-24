@@ -37,9 +37,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
-import java.util.List;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 public class PartitionDataFiles {
   public static final LocalDateTime EPOCH = LocalDateTime.ofEpochSecond(0, 0, ZoneOffset.UTC);
@@ -110,7 +108,7 @@ public class PartitionDataFiles {
   }
 
   public static GenericRecord data(PartitionSpec spec, String partitionPath) {
-    GenericRecord data = genericRecord(spec);
+    GenericRecord data = GenericRecord.create(spec.partitionType());
     String[] partitions = partitionPath.split("/", -1);
     Preconditions.checkArgument(
         partitions.length <= spec.fields().size(),
@@ -154,13 +152,5 @@ public class PartitionDataFiles {
     }
 
     return data;
-  }
-
-  private static GenericRecord genericRecord(PartitionSpec spec) {
-    List<String> collect =
-        spec.fields().stream()
-            .map(s -> spec.schema().findColumnName(s.sourceId()))
-            .collect(Collectors.toList());
-    return GenericRecord.create(spec.schema().select(collect));
   }
 }
