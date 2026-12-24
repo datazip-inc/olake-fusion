@@ -113,7 +113,7 @@ untagged registrations in the same group are retired; an untagged optimizer is r
   resource-group properties in PostgreSQL, and read from `config.yaml` container properties. Notable
   ones: `resource-id`, `ams-optimizing-uri`, `ams-home`, `optimizer-tag`, `execution-parallel`,
   `memory-size`, `group-name`, `heart-beat-interval`, `extend-disk-storage`, `disk-storage-path`,
-  `memory-storage-size`, `max-input-file-size-per-thread` (default 512 MB), `cache-enabled`,
+  `memory-storage-size`, `cache-enabled`,
   `cache-max-entry-size`, `cache-max-total-size`, `cache-timeout`, `export.` prefix, and the Spark
   telemetry keys `spark.driver.memory`, `spark.executor.memory`, `spark.executor.cores`.
 - `TableFormat` is serialized to JSON as its name (`JsonSerializer`) in the REST API.

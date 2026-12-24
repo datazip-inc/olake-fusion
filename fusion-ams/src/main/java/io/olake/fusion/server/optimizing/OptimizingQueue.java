@@ -21,7 +21,6 @@
 package io.olake.fusion.server.optimizing;
 
 import io.olake.fusion.FusionTable;
-import io.olake.fusion.OptimizerProperties;
 import io.olake.fusion.ServerTableIdentifier;
 import io.olake.fusion.api.OptimizingTaskId;
 import io.olake.fusion.api.OptimizingTaskResult;
@@ -54,7 +53,6 @@ import io.olake.fusion.server.utils.Command;
 import io.olake.fusion.server.utils.IcebergTableUtil;
 import io.olake.fusion.server.utils.OptimizerTaskException;
 import io.olake.fusion.server.utils.Telemetry;
-import io.olake.fusion.utils.CompatiblePropertyUtil;
 import io.olake.fusion.utils.ExceptionUtil;
 import org.apache.amoro.shade.guava32.com.google.common.annotations.VisibleForTesting;
 import org.apache.amoro.shade.guava32.com.google.common.base.Preconditions;
@@ -331,11 +329,7 @@ public class OptimizingQueue extends PersistentBase {
       FusionTable table = catalogManager.loadTable(identifier.getIdentifier());
       AbstractOptimizingPlanner planner =
           IcebergTableUtil.createOptimizingPlanner(
-              tableRuntime.refresh(table),
-              table,
-              getAvailableCore(),
-              maxInputSizePerThread(),
-              tableRuntime.getProcessId());
+              tableRuntime.refresh(table), table, getAvailableCore(), tableRuntime.getProcessId());
       if (planner.isNecessary()) {
         return new TableOptimizingProcess(planner, tableRuntime);
       } else {
@@ -413,13 +407,6 @@ public class OptimizingQueue extends PersistentBase {
   private double getAvailableCore() {
     // the available core should be at least 1
     return Math.max(quotaProvider.getTotalQuota(optimizerGroup.getName()), 1);
-  }
-
-  private long maxInputSizePerThread() {
-    return CompatiblePropertyUtil.propertyAsLong(
-        optimizerGroup.getProperties(),
-        OptimizerProperties.MAX_INPUT_FILE_SIZE_PER_THREAD,
-        OptimizerProperties.MAX_INPUT_FILE_SIZE_PER_THREAD_DEFAULT);
   }
 
   @VisibleForTesting

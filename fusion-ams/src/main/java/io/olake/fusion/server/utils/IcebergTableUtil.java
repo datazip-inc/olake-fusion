@@ -230,11 +230,7 @@ public class IcebergTableUtil {
   }
 
   public static AbstractOptimizingPlanner createOptimizingPlanner(
-      DefaultTableRuntime tableRuntime,
-      FusionTable table,
-      double availableCore,
-      long maxInputSizePerThread,
-      long processId) {
+      DefaultTableRuntime tableRuntime, FusionTable table, double availableCore, long processId) {
     Expression partitionFilter =
         tableRuntime.getPendingInput() == null
             ? Expressions.alwaysTrue()
@@ -259,7 +255,6 @@ public class IcebergTableUtil {
         partitionFilter,
         processId,
         availableCore,
-        maxInputSizePerThread,
         lastMinor,
         lastFull,
         lastMajor);

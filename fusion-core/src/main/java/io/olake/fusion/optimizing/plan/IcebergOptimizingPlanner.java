@@ -37,7 +37,6 @@ public class IcebergOptimizingPlanner extends AbstractOptimizingPlanner {
       Expression partitionFilter,
       long processId,
       double availableCore,
-      long maxInputSizePerThread,
       long lastMinorOptimizingTime,
       long lastFullOptimizingTime,
       long lastMajorOptimizingTime) {
@@ -49,7 +48,6 @@ public class IcebergOptimizingPlanner extends AbstractOptimizingPlanner {
         partitionFilter,
         processId,
         availableCore,
-        maxInputSizePerThread,
         lastMinorOptimizingTime,
         lastFullOptimizingTime,
         lastMajorOptimizingTime);
