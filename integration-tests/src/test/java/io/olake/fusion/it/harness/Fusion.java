@@ -231,10 +231,15 @@ public final class Fusion {
         .collect(Collectors.toSet());
   }
 
+  /** Optimizers registered in the group, live or not. */
+  public List<JsonNode> optimizers() {
+    return page(String.format(ApiPaths.OPTIMIZERS, Names.OPTIMIZER_GROUP));
+  }
+
   /** Optimizers of the group whose heartbeat is fresh. */
   public List<JsonNode> liveOptimizers() {
     long now = System.currentTimeMillis();
-    return page(String.format(ApiPaths.OPTIMIZERS, Names.OPTIMIZER_GROUP)).stream()
+    return optimizers().stream()
         .filter(o -> now - Json.number(o, Fields.TOUCH_TIME) < HEARTBEAT_FRESHNESS.toMillis())
         .collect(Collectors.toList());
   }
@@ -383,6 +388,12 @@ public final class Fusion {
   public Process awaitFinishedRun(
       String database, String table, Set<String> known, Duration timeout) {
     return awaitProcess(database, table, known, timeout, p -> p.ran() && p.terminal());
+  }
+
+  /** Tasks of one optimizing process, as listed by the process's task tab. */
+  public List<JsonNode> processTasks(String database, String table, String processId) {
+    String[] ids = ids(database, table);
+    return page(String.format(ApiPaths.PROCESS_TASKS, ids[0], ids[1], ids[2], encode(processId)));
   }
 
   // Snapshots tab
