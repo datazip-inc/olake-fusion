@@ -45,8 +45,6 @@
 "type:site":
   - "site/**/*"
 
-"module:common":
-
 "module:ams-server":
   - "fusion-ams/**/*"
 
