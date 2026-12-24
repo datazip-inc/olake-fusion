@@ -1,0 +1,43 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Modified by Datazip Inc. in 2026
+
+# The TPC-H generator build_dataset.sh uses. The generator is not in this repository: keep it in a
+# local directory, a downloaded zip (TPC's official tools) or a private git repository, and pin it
+# here. Changing the generator means changing only this pin.
+#
+# Copy this file to tools/fusion-perf/scripts/tpch-dbgen.pin (git-ignored), or keep it elsewhere
+# (for example next to the generator in its private repository) and pass --pin FILE or set
+# DBGEN_PIN. Lines are KEY=VALUE; the file is read, not sourced.
+
+# Where the generator's source is: a local directory, a .zip file, or a git URL
+DBGEN_SOURCE=
+# git only, required: the full commit to check out
+DBGEN_REF=
+# .zip only, optional: sha256 of the file, checked when set
+DBGEN_SHA256=
+# Directory inside the source that holds dbgen's sources and dists.dss (TPC's official tools,
+# unpacked: DBGEN_SOURCE=/path/to/TPC-H V3.0.1 and DBGEN_DIR=dbgen; as the zip:
+# DBGEN_DIR=TPC-H V3.0.1/dbgen)
+DBGEN_DIR=dbgen
+# Name and version, recorded in the dataset table's perf.generator property
+DBGEN_NAME=TPC-H Tools v3.0.1 (dbgen 3.0.0)
+# Build command, run in DBGEN_DIR. Empty: writes a Makefile from makefile.suite when there is none
+# (DATABASE=ORACLE, MACHINE=LINUX, WORKLOAD=TPCH) and runs `make dbgen` as gnu89 C, with a
+# <malloc.h> stand-in where the system has none (macOS). That builds TPC's official tools
+# unchanged on Linux and macOS, with the same output on both.
+DBGEN_BUILD=
