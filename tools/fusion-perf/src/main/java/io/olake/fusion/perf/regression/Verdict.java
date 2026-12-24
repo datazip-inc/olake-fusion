@@ -33,7 +33,7 @@ public final class Verdict {
   public enum Outcome {
     PASS,
     IMPROVED,
-    FIRST_RUN,
+    SEED,
     FAIL,
     ERROR
   }
@@ -49,52 +49,22 @@ public final class Verdict {
   }
 
   /**
-   * Compares a measured run with the baseline median of its type. While the baseline holds fewer
-   * than {@code minRuns} runs of the type, the run is a first run: it passes and joins the
-   * baseline, and the line still shows its change against the median of the runs there are.
+   * Compares a measured run with the baseline median of its type: {@code FAIL} when slower than the
+   * median times 1 + {@code margin}, {@code IMPROVED} when faster than the median times 1 - {@code
+   * margin}, else {@code PASS}.
    */
-  public static Verdict of(
-      CompactionResult result,
-      Optional<Double> baselineMs,
-      int baselineRuns,
-      int minRuns,
-      double margin) {
+  public static Verdict of(CompactionResult result, double baselineMs, double margin) {
     String type = name(result.type());
     Optional<String> error = result.errorReason();
     if (error.isPresent()) {
       return new Verdict(result.type(), Outcome.ERROR, "ERROR  " + type + "  " + error.get());
     }
     double current = result.durationMs();
-    if (baselineMs.isEmpty()) {
-      return new Verdict(
-          result.type(),
-          Outcome.FIRST_RUN,
-          String.format(
-              Locale.ROOT,
-              "PASS  %s  first run: new baseline (current %.1f s)",
-              type,
-              current / 1000));
-    }
-    double baseline = baselineMs.get();
-    double change = (current - baseline) / baseline * 100;
-    if (baselineRuns < minRuns) {
-      return new Verdict(
-          result.type(),
-          Outcome.FIRST_RUN,
-          String.format(
-              Locale.ROOT,
-              "PASS  %s  first run %d of %d: baseline %.1f s  current %.1f s  %+.1f %%",
-              type,
-              baselineRuns + 1,
-              minRuns,
-              baseline / 1000,
-              current / 1000,
-              change));
-    }
+    double change = (current - baselineMs) / baselineMs * 100;
     Outcome outcome;
-    if (current > baseline * (1 + margin)) {
+    if (current > baselineMs * (1 + margin)) {
       outcome = Outcome.FAIL;
-    } else if (current < baseline) {
+    } else if (current < baselineMs * (1 - margin)) {
       outcome = Outcome.IMPROVED;
     } else {
       outcome = Outcome.PASS;
@@ -107,9 +77,22 @@ public final class Verdict {
             "%s  %s  baseline %.1f s  current %.1f s  %+.1f %%",
             outcome,
             type,
-            baseline / 1000,
+            baselineMs / 1000,
             current / 1000,
             change));
+  }
+
+  /** A seed run: measured for a new baseline, compared with nothing. */
+  public static Verdict seed(CompactionResult result) {
+    String type = name(result.type());
+    Optional<String> error = result.errorReason();
+    if (error.isPresent()) {
+      return new Verdict(result.type(), Outcome.ERROR, "ERROR  " + type + "  " + error.get());
+    }
+    return new Verdict(
+        result.type(),
+        Outcome.SEED,
+        String.format(Locale.ROOT, "SEED  %s  current %.1f s", type, result.durationMs() / 1000.0));
   }
 
   /** A failed setup step: no verdict for any type. */

@@ -21,17 +21,21 @@
 package io.olake.fusion.perf.core;
 
 import org.apache.iceberg.Table;
+import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.SupportsNamespaces;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.io.FileIO;
+import org.apache.iceberg.io.SupportsPrefixOperations;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * One run's table on top of a {@link Dataset}: registered from the dataset's Sn metadata and left
- * as it is otherwise, so Fusion reads, writes and commits under the dataset's location as it does
- * for any table. The dataset's Sn metadata file is never changed, so every run registers from the
- * same Sn.
+ * One run's table on top of a {@link Dataset}: registered from the dataset's Sn metadata, so Fusion
+ * reads the dataset's files as it does for any table. With a run location, the run's new data and
+ * metadata files go there instead of under the dataset's location, so they can be deleted after the
+ * run without touching the dataset. The dataset's Sn metadata file is never changed, so every run
+ * registers from the same Sn.
  */
 public final class RunTable {
   private static final Logger LOG = LoggerFactory.getLogger(RunTable.class);
@@ -48,6 +52,33 @@ public final class RunTable {
         dataset.snMetadataLocation(),
         dataset.snSnapshotId());
     return table;
+  }
+
+  /** Makes the table write its new data and metadata files under {@code location}. */
+  public static void writeTo(Table table, String location) {
+    table
+        .updateProperties()
+        .set(TableProperties.WRITE_DATA_LOCATION, location + "data")
+        .set(TableProperties.WRITE_METADATA_LOCATION, location + "metadata")
+        .commit();
+    LOG.info("{}: writes its files under {}", table.name(), location);
+  }
+
+  /**
+   * Deletes everything under the run's location. A failure is logged, not thrown: it does not
+   * change the run's result.
+   */
+  public static void deleteRunFiles(FileIO io, String location) {
+    if (!(io instanceof SupportsPrefixOperations)) {
+      LOG.warn("Cannot delete {}: {} has no prefix delete", location, io.getClass().getName());
+      return;
+    }
+    try {
+      ((SupportsPrefixOperations) io).deletePrefix(location);
+      LOG.info("Deleted the run's files under {}", location);
+    } catch (RuntimeException e) {
+      LOG.warn("Failed to delete the run's files under {}: {}", location, e.getMessage());
+    }
   }
 
   /** Creates the table's namespace when the catalog has namespaces and it is missing. */

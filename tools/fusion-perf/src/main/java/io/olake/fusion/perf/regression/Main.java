@@ -52,10 +52,12 @@ import java.util.stream.Stream;
  * <pre>
  *   --regression     check the dataset (regression.dataset-metadata and
  *                    regression.dataset-snapshot-id; the integrity check), run regression.type once
- *                    from its Sn and give the verdict
+ *                    from its Sn and give the verdict against the baseline
+ *   --seed           the same, but compared with nothing: the run is one entry of a new baseline
  * Options:
  *   --config FILE          settings (default tools/fusion-perf/config/regression.properties)
- *   --baseline-file FILE   baseline to compare with; missing file: first run
+ *   --baseline-file FILE   baseline to compare with; required with --regression, and it must be for
+ *                          the run's dataset: otherwise ERROR setup, "run the workflow's seed"
  *   --baseline-out FILE    where the updated baseline is written, only on exit code 0
  *   --summary-file FILE    the result tables are appended here (for example $GITHUB_STEP_SUMMARY)
  *   --results-dir DIR      results.json with every run, and each run's logs under logs/runs
@@ -76,16 +78,17 @@ import java.util.stream.Stream;
  * logs/runs/<type>/} of the results directory.
  *
  * <p>Exit codes: 0 pass, 1 regression, 2 error (no verdict). One verdict per type (see {@link
- * Verdict}): {@code PASS}, {@code IMPROVED} and {@code FIRST RUN} give 0, {@code FAIL} (slower than
- * the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR <type>} (the
- * Fusion run failed, was skipped, timed out, committed nothing or more than once, or Q1 after it
- * failed) or {@code ERROR setup} (settings, stack, baseline file, or "integrity of setup failed"
- * when the Sn metadata file is missing, Sn is not its current snapshot, or a file Sn references is
- * missing) gives 2. A type with fewer than {@code regression.history-size} runs in the baseline is
- * a {@code FIRST RUN}: it never fails, joins the baseline, and still shows its change against the
- * median of the runs there are. On 1 or 2 no baseline is written. Runners are noisy: a type that
- * gives {@code FAIL} runs once more from Sn, on a new table, and the retry's result is the final
- * one.
+ * Verdict}): {@code PASS}, {@code IMPROVED} (faster than the baseline median times 1 - {@code
+ * regression.margin}; also a {@code ::notice} on GitHub) and {@code SEED} give 0, {@code FAIL}
+ * (slower than the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR
+ * <type>} (the Fusion run failed, was skipped, timed out, committed nothing or more than once, or
+ * Q1 after it failed) or {@code ERROR setup} (settings, stack, baseline file, or "integrity of
+ * setup failed" when the Sn metadata file is missing, Sn is not its current snapshot, or a file Sn
+ * references is missing, or the baseline is missing, empty or for another dataset) gives 2. On 1 or
+ * 2 no baseline is written. A FAIL is final: there is no retry, because a slow machine only adds
+ * time (the workflow keeps slow machines out with its CPU benchmark gate). With {@code
+ * regression.runs-location}, each run writes its files under its own location there, deleted when
+ * the exit code is 0 and kept otherwise.
  *
  * <p>CI is {@code .github/workflows/performance-regression.yml}; its header lists the repository
  * variables. Run it locally the same way, from the repository root, with Docker and JDK 17 (the
@@ -99,10 +102,11 @@ import java.util.stream.Stream;
  *   perf() { java --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
  *     -cp "tools/fusion-perf/target/classes:$(cat tools/fusion-perf/target/classpath.txt)" \
  *     io.olake.fusion.perf.regression.Main --config /tmp/perf.properties "$@"; }
+ *   export TEST_SPARK_OPTIMIZER_PROPERTIES=tools/fusion-perf/config/spark-optimizer.yaml
  *   TEST_SPARK_CONNECT_MEMORY=4g ./integration-tests/scripts/stack.sh up --core --spark-connect
  *   AWS_ACCESS_KEY_ID=admin AWS_SECRET_ACCESS_KEY=password tools/fusion-perf/scripts/build_dataset.sh \
  *     --location s3://warehouse/perf/datasets/local-1/ --s3-endpoint http://localhost:19000
- *   perf --regression --baseline-out /tmp/perf-baseline.json
+ *   perf --seed --baseline-out /tmp/perf-baseline.json
  *   ./integration-tests/scripts/stack.sh down --keep-storage     # MinIO keeps the dataset
  *   TEST_SPARK_CONNECT_MEMORY=4g ./integration-tests/scripts/stack.sh up --core --spark-connect
  *   perf --regression --baseline-file /tmp/perf-baseline.json
@@ -128,7 +132,7 @@ public final class Main {
     String mode = null;
     for (int i = 0; i < args.length; i++) {
       String arg = args[i];
-      if (arg.equals("--regression")) {
+      if (arg.equals("--regression") || arg.equals("--seed")) {
         mode = arg.substring(2);
       } else if (arg.startsWith("--") && i + 1 < args.length) {
         options.put(arg.substring(2), args[++i]);
@@ -138,7 +142,7 @@ public final class Main {
       }
     }
     if (mode == null) {
-      System.err.println("Give --regression");
+      System.err.println("Give --regression or --seed");
       return 2;
     }
     Path summary = path(options, "summary-file", null);
@@ -155,30 +159,32 @@ public final class Main {
       RegressionSettings settings = RegressionSettings.from(config);
       try (PerfEnv env = new PerfEnv(config)) {
         RegressionRun run = new RegressionRun(env, settings);
-        if (mode.equals("regression")) {
-          Dataset dataset = settings.dataset();
-          dataset.verify(env.io());
-          Path baselineFile = path(options, "baseline-file", null);
-          baseline =
-              baselineFile == null
-                  ? Baseline.empty()
-                  : Baseline.read(baselineFile).orElse(Baseline.empty());
-          String runId = runId();
-          results = run.compactDataset(dataset, runId);
-          if (run.verdicts(results.types(), baseline).stream()
-              .anyMatch(verdict -> verdict.outcome() == Verdict.Outcome.FAIL)) {
-            // Slower than the baseline: the type runs once more, on a new table from Sn; the
-            // retry's result is the final one.
-            LOG.warn("{} slower than the baseline; retrying once", settings.type());
-            results = run.compactDataset(dataset, runId + "-retry");
-          }
-          verdicts.addAll(run.verdicts(results.types(), baseline));
-          Path baselineOut = path(options, "baseline-out", null);
-          if (baselineOut != null && Verdict.exitCode(verdicts) == 0) {
-            run.updatedBaseline(
-                    baseline, results, env("GITHUB_SHA", "local"), Instant.now().toString())
-                .write(baselineOut);
-          }
+        Dataset dataset = settings.dataset();
+        dataset.verify(env.io());
+        boolean seed = mode.equals("seed");
+        if (seed) {
+          baseline = Baseline.empty(dataset);
+        } else {
+          baseline = requiredBaseline(path(options, "baseline-file", null), dataset);
+        }
+        results = run.compactDataset(dataset, runId());
+        verdicts.addAll(
+            seed ? run.seedVerdicts(results.types()) : run.verdicts(results.types(), baseline));
+        int exitCode = Verdict.exitCode(verdicts);
+        Path baselineOut = path(options, "baseline-out", null);
+        if (baselineOut != null && exitCode == 0) {
+          run.updatedBaseline(
+                  baseline,
+                  results,
+                  env("GITHUB_SHA", "local"),
+                  Instant.now().toString(),
+                  cpuBench(),
+                  env("PERF_MACHINE", null))
+              .write(baselineOut);
+        }
+        // A passing run's files are not needed any more; a failed run's are kept to look into.
+        if (exitCode == 0) {
+          run.deleteRunFiles(results);
         }
       }
     } catch (PerfException e) {
@@ -190,7 +196,52 @@ public final class Main {
     }
     int exitCode = Verdict.exitCode(verdicts);
     report(verdicts, baseline, results, exitCode, summary, resultsDir, started);
+    if ("true".equals(env("GITHUB_ACTIONS", null))) {
+      verdicts.stream()
+          .filter(verdict -> verdict.outcome() == Verdict.Outcome.IMPROVED)
+          .forEach(
+              verdict ->
+                  System.out.println("::notice title=Faster than the baseline::" + verdict.line()));
+    }
     return exitCode;
+  }
+
+  /**
+   * The baseline to compare with: it must exist, hold runs and be for the dataset of this run.
+   *
+   * @throws PerfException naming what is wrong; the seed is the only way to create a baseline
+   */
+  private static Baseline requiredBaseline(Path file, Dataset dataset) {
+    Baseline baseline =
+        file == null
+            ? Baseline.empty()
+            : Baseline.read(file)
+                .orElseThrow(
+                    () -> new PerfException("no baseline (" + file + "): run the workflow's seed"));
+    if (baseline.isEmpty()) {
+      throw new PerfException("the baseline holds no runs: run the workflow's seed");
+    }
+    if (!baseline.isFor(dataset)) {
+      Dataset other = baseline.dataset();
+      throw new PerfException(
+          "the baseline is for another dataset ("
+              + (other == null
+                  ? "none named"
+                  : other.snMetadataLocation() + " at snapshot " + other.snSnapshotId())
+              + "): run the workflow's seed");
+    }
+    return baseline;
+  }
+
+  /** The machine's CPU benchmark score (PERF_CPU_BENCH, MB/s), or null when not set. */
+  private static Double cpuBench() {
+    String value = env("PERF_CPU_BENCH", null);
+    try {
+      return value == null ? null : Double.valueOf(value);
+    } catch (NumberFormatException e) {
+      LOG.warn("PERF_CPU_BENCH is not a number: {}", value);
+      return null;
+    }
   }
 
   /**
@@ -285,8 +336,15 @@ public final class Main {
     return collected;
   }
 
-  /** The workflow run (and attempt), or a local timestamp; names the run's table. */
+  /**
+   * PERF_RUN_ID (CI sets one per job), else the workflow run and attempt, else a local timestamp;
+   * names the run's table and its folder under regression.runs-location.
+   */
   private static String runId() {
+    String id = env("PERF_RUN_ID", null);
+    if (id != null) {
+      return id;
+    }
     String run = env("GITHUB_RUN_ID", null);
     return run == null
         ? "local-" + System.currentTimeMillis()

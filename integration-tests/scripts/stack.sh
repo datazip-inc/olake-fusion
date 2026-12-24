@@ -87,13 +87,20 @@ save() {
 # and the Kind cluster, short refresh intervals). Merging instead of committing a full copy keeps
 # the tests on the shipped defaults for every other key, so a change to the product config is
 # tested without editing the tests. yq runs in a container so no local install is needed.
+# $TEST_SPARK_OPTIMIZER_PROPERTIES, a YAML file relative to the repository root, is merged over the
+# sparkContainer's properties on top (the performance test's executor settings).
 config() {
   mkdir -p "$TESTS_DIR/build"
+  local spark_properties='.'
+  if [[ -n "${TEST_SPARK_OPTIMIZER_PROPERTIES:-}" ]]; then
+    spark_properties="(.containers[] | select(.name == \"sparkContainer\") | .properties) *= load(\"$TEST_SPARK_OPTIMIZER_PROPERTIES\")"
+  fi
   docker run --rm -v "$REPO_DIR:/work:ro" -w /work "$YQ_IMAGE" eval-all \
     'select(fileIndex == 0) * select(fileIndex == 1)' \
     dist/src/main/fusion-bin/conf/config.yaml \
-    integration-tests/docker/fusion-config.overlay.yaml \
-    > "$TESTS_DIR/build/config.yaml"
+    integration-tests/docker/fusion-config.overlay.yaml |
+    docker run -i --rm -v "$REPO_DIR:/work:ro" -w /work "$YQ_IMAGE" eval "$spark_properties" - \
+    > "$TESTS_DIR/build/config.yaml" || return 1
   echo "Rendered $TESTS_DIR/build/config.yaml"
 }
 

@@ -35,6 +35,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * The regression flow: register a table on the pre-built dataset's Sn, run the one configured
@@ -56,19 +57,27 @@ public final class RegressionRun {
   /** The results of one run: the one type's. */
   public static final class Results {
     private final List<CompactionResult> types;
+    private final String location;
 
-    Results(List<CompactionResult> types) {
+    Results(List<CompactionResult> types, String location) {
       this.types = List.copyOf(types);
+      this.location = location;
     }
 
     public List<CompactionResult> types() {
       return types;
     }
+
+    /** Where the run wrote its files, or null when it wrote under the dataset's location. */
+    public String location() {
+      return location;
+    }
   }
 
   /**
    * Registers this run's table on a checked dataset, runs the type once from Sn, then rolls the
-   * table back to Sn. The table is not dropped and the run's files are not deleted.
+   * table back to Sn. With {@code regression.runs-location}, the run writes its files under its own
+   * location there (see {@link #deleteRunFiles}); the table is not dropped.
    *
    * @param runId names the run's table
    */
@@ -78,8 +87,19 @@ public final class RegressionRun {
             env.tableId().namespace(),
             env.tableId().name() + "_" + runId.replaceAll("[^A-Za-z0-9_]", "_"));
     Table table = RunTable.register(env.catalog(), id, dataset);
+    String location =
+        settings.runsLocation() == null
+            ? null
+            : settings.runsLocation()
+                + runId
+                + "-"
+                + settings.type().name().toLowerCase(Locale.ROOT)
+                + "/";
     try {
-      return new Results(List.of(compact(table)));
+      if (location != null) {
+        RunTable.writeTo(table, location);
+      }
+      return new Results(List.of(compact(table)), location);
     } finally {
       RunTable.rollBackToSn(table, dataset);
     }
@@ -124,26 +144,52 @@ public final class RegressionRun {
   }
 
   /**
-   * One verdict per result against the baseline (a type with fewer than regression.history-size
-   * runs in it: first run).
+   * One verdict per result against the baseline median of its type.
+   *
+   * @throws PerfException when the baseline holds no run of a type
    */
   public List<Verdict> verdicts(List<CompactionResult> results, Baseline baseline) {
     List<Verdict> verdicts = new ArrayList<>();
     for (CompactionResult result : results) {
       CompactionType type = result.type();
-      verdicts.add(
-          Verdict.of(
-              result,
-              baseline.median(type),
-              baseline.runs(type),
-              settings.historySize(),
-              settings.margin()));
+      double median =
+          baseline
+              .median(type)
+              .orElseThrow(
+                  () ->
+                      new PerfException(
+                          "the baseline holds no " + type + " run: run the workflow's seed"));
+      verdicts.add(Verdict.of(result, median, settings.margin()));
     }
     return verdicts;
   }
 
-  /** The baseline with this run's results added; only for a run whose exit code is 0. */
-  public Baseline updatedBaseline(Baseline baseline, Results results, String commit, String date) {
-    return baseline.withRun(results.types(), commit, date, settings.historySize());
+  /** One seed verdict per result. */
+  public List<Verdict> seedVerdicts(List<CompactionResult> results) {
+    List<Verdict> verdicts = new ArrayList<>();
+    results.forEach(result -> verdicts.add(Verdict.seed(result)));
+    return verdicts;
+  }
+
+  /**
+   * The baseline with this run's results added; only for a run whose exit code is 0. {@code
+   * cpuBench} and {@code machine} describe the machine, or are null.
+   */
+  public Baseline updatedBaseline(
+      Baseline baseline,
+      Results results,
+      String commit,
+      String date,
+      Double cpuBench,
+      String machine) {
+    return baseline.withRun(
+        results.types(), commit, date, settings.historySize(), cpuBench, machine);
+  }
+
+  /** Deletes the files the run wrote under its own location; nothing without one. */
+  public void deleteRunFiles(Results results) {
+    if (results.location() != null) {
+      RunTable.deleteRunFiles(env.io(), results.location());
+    }
   }
 }

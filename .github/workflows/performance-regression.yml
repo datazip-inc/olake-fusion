@@ -19,24 +19,42 @@
 # Compaction performance regression test (issue #133, io.olake.fusion.perf.regression.Main): on the
 # integration-test stack (core services and the Spark Connect query engine), register a table on
 # the pre-built TPC-H dataset in S3, run one type once from its Sn, and compare the run's duration
-# with the median of the last 5 passing runs of the same branch (regression.history-size; until
-# the baseline holds 5 runs of a type, its runs are first runs: they pass, join the baseline, and
-# the summary still shows their change against the median of the runs there are). One job (one stack, one runner) per
-# type: Lite (minor), Medium (major) and Full run in parallel, each with its own verdict; one
-# failed type fails the run. A type slower than the baseline runs once more,
-# and the retry's result is the final one. TPC-H Q1 is timed after the run (not at Sn). A red run
+# with the median of master's baseline (the last 5 passing runs of the type, regression.history-
+# size), allowing regression.margin (5 %). One job (one stack, one runner) per type: Lite (minor),
+# Medium (major) and Full run in parallel, each with its own verdict; one failed type fails the
+# run. A FAIL is final: there is no retry. TPC-H Q1 is timed after the run (not at Sn). A red run
 # is a signal; it blocks no PR and no release.
 #   exit 0 pass, 1 regression, 2 error (no verdict)
-# One baseline per branch, all three types in it: every job compares with it, and on a push each
-# passing job uploads its updated copy (its own type added) as performance-baseline-part-<run id>-
-# <type>. The save-baseline job merges the three into performance-baseline-<branch> only when all
-# three jobs passed (exit code 0: PASS, IMPROVED or FIRST RUN). A manual run compares with the
-# baseline of the branch it runs on and never saves one, so manual runs can run side by side (to
-# measure the run-to-run variance) and all compare with the same baseline. To start a branch's baseline again, delete
-# its performance-baseline-<branch> artifact (each "/" of the branch name as "-": artifact names
-# cannot hold "/"). Every job uploads
-# performance-results-<run id>-<type>: results.json and the Fusion and optimizer logs, with the AWS
-# credentials cut out.
+#
+# CPU benchmark gate: hosted runners guarantee no CPU, VM type, region or host, and about one
+# runner in three is 6-17 % slower on the same CPU model. Each job first runs a 10-second CPU
+# benchmark (scripts/describe_machine.sh) and compares it with the median score in the baseline:
+#   - more than 3 % below: the machine is too slow. The type runs again on a new runner (the retry
+#     job); a second slow machine ends it with "machine too slow" (exit 2).
+#   - more than 3 % above: the type runs, the summary shows what changed, and the run is not added
+#     to the baseline.
+# The benchmark runs again after the test; a machine that became more than 3 % slower keeps the
+# run out of the baseline.
+#
+# Runs on every push to staging and to master, and by hand on any branch.
+# Baseline: one, master's (performance-baseline-master), all three types and the dataset in it.
+# Every run, on any branch, compares with it, so staging shows the change against the last release;
+# only passing pushes to master (release merges) add to it (each job
+# uploads its updated copy, and save-baseline merges the three only when all three passed).
+# TEMPORARY: until the workflow is merged, the PR branch keeps its own baseline the same way, for
+# testing (BASELINE_BRANCH). The seed is the only way to create a baseline: run this workflow by
+# hand on master (or the PR branch) with "seed", which runs
+# each type 7 times in parallel and keeps the runs whose machine scored within 3 % of the seed's
+# median (at least 3 and up to 5 per type). Run the seed again when the baseline is missing, has
+# expired (artifacts expire after 90 days) or is for another dataset: those runs end with exit
+# code 2 and "run the workflow's seed".
+#
+# Run output: runs commit into the dataset's folder, and nothing deletes it yet. TODO: set
+# regression.runs-location=s3://$PERF_BUCKET/runs/ in "Write the S3 settings" once the AWS role can
+# write and delete under runs/ (and datasets/ is read-only for it), with a lifecycle rule expiring
+# runs/; each job then writes under runs/<PERF_RUN_ID>-<type>/, deleted when the run passes. Every
+# job uploads its results (results.json, machine.txt, the Fusion and optimizer logs, with the AWS
+# credentials cut out).
 #
 # Repository variables (Settings > Secrets and variables > Actions > Variables):
 #   PERF_AWS_ROLE_ARN  IAM role assumed through GitHub OIDC: read, write and list on datasets/ and
@@ -47,15 +65,14 @@
 #   PERF_DATASET_METADATA     the dataset's metadata file at Sn, and
 #   PERF_DATASET_SNAPSHOT_ID  its Sn snapshot id: the two lines tools/fusion-perf/scripts/
 #                             build_dataset.sh prints when it builds a dataset by hand
-#   PERF_RUNNER        runner label (default ubuntu-latest); a self-hosted runner in the bucket's
-#                      region keeps S3 traffic out of the measured durations
+#   PERF_RUNNER        runner label (default ubuntu-latest)
 
 name: Performance Regression
 
 concurrency:
-  # Pushes queue per branch, because they save the baseline. Manual runs save none, so each gets
-  # its own group and they run in parallel.
-  group: performance-regression-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref_name }}
+  # Pushes and the seed queue per branch, because they save the baseline. Other manual runs save
+  # none, so each gets its own group and they run in parallel.
+  group: performance-regression-${{ github.event_name == 'workflow_dispatch' && !inputs.seed && github.run_id || github.ref_name }}
   # never cancel a run that may be uploading the baseline
   cancel-in-progress: false
 
@@ -64,9 +81,14 @@ on:
     branches:
       - staging
       - master
-      # TEMPORARY: run on pushes to the PR branch before the workflow is on master; remove before merge
+      # TEMPORARY: run on pushes to the PR branch before the workflow is merged; remove before merge
       - 'chore(tests)/performance-regression'
   workflow_dispatch:
+    inputs:
+      seed:
+        description: 'Create the baseline: each type runs 7 times (master, or the PR branch while testing)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -76,20 +98,26 @@ permissions:
 
 jobs:
   performance-regression:
-    name: Compaction performance regression (${{ matrix.type }})
+    name: Compaction performance regression (${{ matrix.type }}${{ inputs.seed && format(' {0}', matrix.run) || '' }})
     strategy:
       # Every type runs to its own verdict; one failed type still fails the run and saves no
       # baseline (save-baseline needs all three).
       fail-fast: false
       matrix:
         type: [minor, major, full]
+        # the seed runs each type 7 times
+        run: ${{ fromJSON(inputs.seed && '[1, 2, 3, 4, 5, 6, 7]' || '[1]') }}
     runs-on: ${{ vars.PERF_RUNNER || 'ubuntu-latest' }}
     # Every run waits for a required reviewer of this environment before anything is built.
+    # TODO: its own performance-tests environment (approval, the PERF_* variables, and the AWS role's
+    # OIDC trust scoped to it), so the integration tests' approval stays separate.
     environment: integration-tests
     timeout-minutes: 120
-    env:
+    env: &perf-env
       CONFIG: tools/fusion-perf/config/regression.properties
-      BASELINE_BRANCH: ${{ github.ref_name }}
+      # the branch whose baseline every run compares with. TEMPORARY: the PR branch uses its own
+      # while testing; remove with the branch trigger, so it is always master
+      BASELINE_BRANCH: ${{ github.ref_name == 'chore(tests)/performance-regression' && github.ref_name || 'master' }}
       OUT: ${{ github.workspace }}/perf-out
       PERF_TYPE: ${{ matrix.type }}
       PERF_BUCKET: ${{ vars.PERF_BUCKET }}
@@ -97,59 +125,62 @@ jobs:
       PERF_DATASET_SNAPSHOT_ID: ${{ vars.PERF_DATASET_SNAPSHOT_ID }}
       PERF_AWS_REGION: ${{ vars.PERF_AWS_REGION }}
       PERF_AWS_ROLE_ARN: ${{ vars.PERF_AWS_ROLE_ARN }}
-    steps:
-      - name: Check repository variables
+      SEED: ${{ inputs.seed == true }}
+      # the run's results join the baseline: passing pushes to master (the baseline's branch), and the seed
+      SAVE_BASELINE: ${{ (github.event_name == 'push' && (github.ref_name == 'master' || github.ref_name == 'chore(tests)/performance-regression')) || inputs.seed == true }}
+      # 2 in the retry job, which runs a type again on a new runner after the gate rejected its first
+      ATTEMPT: ${{ github.job == 'performance-regression-retry' && '2' || '1' }}
+      # names the job's table (and its folder under regression.runs-location): unique per job
+      PERF_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.run }}-${{ github.job == 'performance-regression-retry' && '2' || '1' }}
+      # how far a machine's CPU benchmark may be from the baseline's median, relative
+      GATE_TOLERANCE: '0.03'
+      # tools/fusion-perf's Spark optimizer settings over the integration-test stack's
+      TEST_SPARK_OPTIMIZER_PROPERTIES: tools/fusion-perf/config/spark-optimizer.yaml
+    steps: &perf-steps
+      - name: Check the settings
         run: |
+          fail() {
+            printf '## Compaction performance regression\n\n```\nERROR  setup  %s\n```\n\nExit code 2\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          }
           missing=""
           for name in PERF_AWS_ROLE_ARN PERF_AWS_REGION PERF_BUCKET PERF_DATASET_METADATA PERF_DATASET_SNAPSHOT_ID; do
             [[ -n "${!name}" ]] || missing="$missing $name"
           done
-          if [[ -n "$missing" ]]; then
-            printf '## Compaction performance regression\n\n```\nERROR  setup  repository variables not set:%s\n```\n\nExit code 2\n' "$missing" >> "$GITHUB_STEP_SUMMARY"
-            exit 2
+          [[ -z "$missing" ]] || fail "variables not set:$missing"
+          if [[ "$SEED" == "true" && "$GITHUB_REF_NAME" != "$BASELINE_BRANCH" ]]; then
+            fail "the seed creates $BASELINE_BRANCH's baseline: run it on $BASELINE_BRANCH"
           fi
 
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-          cache: maven
-
-      - name: Build distribution, optimizer job and the perf tool
+      # Before anything is built, so a missing baseline or a slow machine ends the job in seconds.
+      # Only artifacts of runs on this repository's baseline branch count: a fork's pull request
+      # run can upload an artifact of the same name. Any API error fails the run.
+      - name: Fetch the baseline
+        if: env.SEED != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          make integration-test-build
-          ./mvnw -B -q -Pfusion-perf,skip-dashboard-build -Drat.skip=true -Dspotless.check.skip=true \
-            -DskipTests -pl tools/fusion-perf package dependency:build-classpath \
-            -Dmdep.outputFile=target/classpath.txt
-
-      # The same image cache as the integration tests.
-      - name: Restore third-party images
-        id: image-cache
-        uses: actions/cache@v4
-        with:
-          path: /tmp/fusion-test-images.tar
-          key: test-images-${{ hashFiles('integration-tests/docker/images.txt') }}
-
-      - name: Load images from the cache
-        if: steps.image-cache.outputs.cache-hit == 'true'
-        run: |
-          docker load -i /tmp/fusion-test-images.tar
-          rm -f /tmp/fusion-test-images.tar
-
-      - name: Pull remaining images
-        run: ./integration-tests/scripts/stack.sh pull
-
-      - name: Pack images for the cache
-        if: steps.image-cache.outputs.cache-hit != 'true'
-        run: ./integration-tests/scripts/stack.sh save /tmp/fusion-test-images.tar
-
-      - name: Build images
-        timeout-minutes: 20
-        run: make integration-test-images
+          mkdir -p "$OUT/baseline-in"
+          fail() {
+            printf '## Compaction performance regression\n\n```\nERROR  setup  baseline: %s\n```\n\nExit code 2\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          }
+          # Artifact names cannot hold "/" (chore(tests)/x); save-baseline names it the same way.
+          artifact="performance-baseline-${BASELINE_BRANCH//\//-}"
+          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false
+                    and .workflow_run.head_repository_id == .workflow_run.repository_id
+                    and .workflow_run.head_branch == env.BASELINE_BRANCH)]
+                  | sort_by(.created_at) | last | .id // empty')" \
+            || fail "cannot list artifacts"
+          [[ -n "$id" ]] || fail "no $artifact (missing or expired): run the workflow's seed on $BASELINE_BRANCH"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$OUT/baseline.zip" \
+            || fail "cannot download artifact $id"
+          unzip -q -o "$OUT/baseline.zip" -d "$OUT/baseline-in" || fail "artifact $id is not a zip"
+          echo "Baseline: artifact $id"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -158,11 +189,116 @@ jobs:
           aws-region: ${{ vars.PERF_AWS_REGION }}
           role-duration-seconds: 14400
 
-      # The checked-in settings with S3 in place of the stack's MinIO: no endpoint and no keys, so
-      # the tool uses AWS S3 with the credentials of the step above.
-      - name: Write the S3 settings
+      # The hardware, the S3 read speed and the CPU benchmark score.
+      - name: Describe the machine
         run: |
           mkdir -p "$OUT"
+          tools/fusion-perf/scripts/describe_machine.sh before "$OUT/machine.txt"
+
+      - name: CPU benchmark gate
+        id: gate
+        run: |
+          value() { sed -n "s/^$1: *//p" "$OUT/machine.txt" | head -1; }
+          bench="$(grep -m1 '^CPU bench:' "$OUT/machine.txt" | awk '{print $3}')"
+          machine="$(value cpu) / $(value 'vm size') / $(value region) / ${ImageOS:-unknown} ${ImageVersion:-}"
+          echo "bench=$bench" >> "$GITHUB_OUTPUT"
+          echo "machine=$machine" >> "$GITHUB_OUTPUT"
+          note() { printf '### CPU benchmark gate\n\n%s\n\n' "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          if [[ "$SEED" == "true" ]]; then
+            # nothing to compare with yet: save-baseline keeps the seed runs of similar machines
+            echo "ok=true" >> "$GITHUB_OUTPUT"; echo "save=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ref="$(jq '[.history[][] | .cpuBench // empty] | sort
+                     | if length == 0 then empty
+                       elif length % 2 == 1 then .[length / 2 | floor]
+                       else (.[length / 2 - 1] + .[length / 2]) / 2 end' "$OUT/baseline-in/baseline.json")"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if [[ -z "$bench" || -z "$ref" ]]; then
+            note "No CPU benchmark score (machine: ${bench:-none}, baseline: ${ref:-none}): not checked."
+            echo "ok=true" >> "$GITHUB_OUTPUT"; echo "save=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          change="$(awk -v b="$bench" -v r="$ref" 'BEGIN { printf "%+.1f", (b / r - 1) * 100 }')"
+          line="Machine: $bench MB/s, baseline median: $ref MB/s ($change %)."
+          if awk -v b="$bench" -v r="$ref" -v t="$GATE_TOLERANCE" 'BEGIN { exit !(b < r * (1 - t)) }'; then
+            if [[ "$ATTEMPT" == "1" ]]; then
+              note "$line Machine too slow: the type runs again on a new runner."
+              mkdir -p "$OUT/gate" && echo rejected > "$OUT/gate/$PERF_TYPE"
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            printf '## Compaction performance regression\n\n```\nERROR  %s  machine too slow twice: %s\n```\n\nExit code 2\n' "$PERF_TYPE" "$line" >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+          if awk -v b="$bench" -v r="$ref" -v t="$GATE_TOLERANCE" 'BEGIN { exit !(b > r * (1 + t)) }'; then
+            seen="$(jq -r '[.history[][] | .machine // empty] | unique | join("; ")' "$OUT/baseline-in/baseline.json")"
+            note "$line Faster machine than the baseline's: the run is not added to the baseline. This machine: $machine. Baseline machines: ${seen:-unknown}."
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          else
+            note "$line Passed."
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The retry job looks for this artifact to know which types to run again.
+      - name: Record the rejection
+        if: steps.gate.outputs.ok == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-gate-${{ github.run_id }}-${{ matrix.type }}
+          path: ${{ env.OUT }}/gate/${{ matrix.type }}
+          retention-days: 1
+
+      - name: Set up JDK 17
+        if: steps.gate.outputs.ok == 'true'
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Build distribution, optimizer job and the perf tool
+        if: steps.gate.outputs.ok == 'true'
+        run: |
+          make integration-test-build
+          ./mvnw -B -q -Pfusion-perf,skip-dashboard-build -Drat.skip=true -Dspotless.check.skip=true \
+            -DskipTests -pl tools/fusion-perf package dependency:build-classpath \
+            -Dmdep.outputFile=target/classpath.txt
+
+      # The same image cache as the integration tests.
+      - name: Restore third-party images
+        if: steps.gate.outputs.ok == 'true'
+        id: image-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/fusion-test-images.tar
+          key: test-images-${{ hashFiles('integration-tests/docker/images.txt') }}
+
+      - name: Load images from the cache
+        if: steps.gate.outputs.ok == 'true' && steps.image-cache.outputs.cache-hit == 'true'
+        run: |
+          docker load -i /tmp/fusion-test-images.tar
+          rm -f /tmp/fusion-test-images.tar
+
+      - name: Pull remaining images
+        if: steps.gate.outputs.ok == 'true'
+        run: ./integration-tests/scripts/stack.sh pull
+
+      - name: Pack images for the cache
+        if: steps.gate.outputs.ok == 'true' && steps.image-cache.outputs.cache-hit != 'true'
+        run: ./integration-tests/scripts/stack.sh save /tmp/fusion-test-images.tar
+
+      - name: Build images
+        if: steps.gate.outputs.ok == 'true'
+        timeout-minutes: 20
+        run: make integration-test-images
+
+      # The checked-in settings with S3 in place of the stack's MinIO: no endpoint and no keys, so
+      # the tool uses AWS S3 with the credentials configured above.
+      - name: Write the S3 settings
+        if: steps.gate.outputs.ok == 'true'
+        run: |
           cp "$CONFIG" "$OUT/regression.properties"
           cat >> "$OUT/regression.properties" <<EOF
           s3.endpoint=
@@ -174,14 +310,10 @@ jobs:
           regression.type=$PERF_TYPE
           EOF
 
-      # The hardware and the S3 read speed before and after the test, so slow runs can be told
-      # apart by machine or by network.
-      - name: Describe the machine
-        run: tools/fusion-perf/scripts/describe_machine.sh before "$OUT/machine.txt"
-
       # bootstrap.sh registers olake_iceberg on S3 with these credentials (S3_WAREHOUSE set). Spark
       # Connect reads S3 with the tool's credentials, which the tool sets on its own session.
       - name: Start the core stack
+        if: steps.gate.outputs.ok == 'true'
         env:
           S3_WAREHOUSE: s3://${{ vars.PERF_BUCKET }}/warehouse/
           TEST_SPARK_CONNECT_MEMORY: 4g
@@ -189,43 +321,19 @@ jobs:
           TEST_OPTIMIZER_PARALLELISM: 4
         run: ./integration-tests/scripts/stack.sh up --core --spark-connect
 
-      # No artifact (or only expired ones): no file, so every type is a first run. Any API error
-      # fails the run instead, so an outage never resets the baseline silently. Only artifacts of
-      # runs on this repository's branch count: a fork's pull request run can upload an artifact
-      # of the same name.
-      - name: Fetch the baseline
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p "$OUT/baseline-in"
-          # Artifact names cannot hold "/" (chore(tests)/x); save-baseline names it the same way.
-          artifact="performance-baseline-${BASELINE_BRANCH//\//-}"
-          fail() {
-            printf '## Compaction performance regression\n\n```\nERROR  setup  baseline fetch: %s\n```\n\nExit code 2\n' "$1" >> "$GITHUB_STEP_SUMMARY"
-            exit 2
-          }
-          id="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact&per_page=100" \
-            --jq '[.artifacts[] | select(.expired == false
-                    and .workflow_run.head_repository_id == .workflow_run.repository_id
-                    and .workflow_run.head_branch == env.BASELINE_BRANCH)]
-                  | sort_by(.created_at) | last | .id // empty')" \
-            || fail "cannot list artifacts"
-          if [[ -z "$id" ]]; then
-            echo "No baseline for $BASELINE_BRANCH: first run."
-            exit 0
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$OUT/baseline.zip" \
-            || fail "cannot download artifact $id"
-          unzip -q -o "$OUT/baseline.zip" -d "$OUT/baseline-in" || fail "artifact $id is not a zip"
-          echo "Baseline of $BASELINE_BRANCH: artifact $id"
-
       - name: Run the regression test
+        if: steps.gate.outputs.ok == 'true'
         env:
-          SAVE_BASELINE: ${{ github.event_name == 'push' }}
+          PERF_CPU_BENCH: ${{ steps.gate.outputs.bench }}
+          PERF_MACHINE: ${{ steps.gate.outputs.machine }}
         run: |
-          args=(--regression --config "$OUT/regression.properties"
-            --baseline-file "$OUT/baseline-in/baseline.json"
+          args=(--config "$OUT/regression.properties"
             --summary-file "$GITHUB_STEP_SUMMARY" --results-dir "$OUT/results")
+          if [[ "$SEED" == "true" ]]; then
+            args+=(--seed)
+          else
+            args+=(--regression --baseline-file "$OUT/baseline-in/baseline.json")
+          fi
           if [[ "$SAVE_BASELINE" == "true" ]]; then
             args+=(--baseline-out "$OUT/baseline-out/baseline.json")
           fi
@@ -235,17 +343,27 @@ jobs:
             io.olake.fusion.perf.regression.Main "${args[@]}"
 
       - name: Describe the machine after the test
-        if: always()
+        id: recheck
+        if: always() && steps.gate.outputs.ok == 'true'
+        env:
+          REF: ${{ steps.gate.outputs.ref }}
         run: |
           tools/fusion-perf/scripts/describe_machine.sh after "$OUT/machine.txt"
           mkdir -p "$OUT/results"
           cp "$OUT/machine.txt" "$OUT/results/machine.txt"
           printf '### Machine\n\n```\n%s\n```\n' "$(cat "$OUT/machine.txt")" >> "$GITHUB_STEP_SUMMARY"
+          after="$(grep '^CPU bench:' "$OUT/machine.txt" | tail -1 | awk '{print $3}')"
+          if [[ -n "$REF" && -n "$after" ]] \
+            && awk -v b="$after" -v r="$REF" -v t="$GATE_TOLERANCE" 'BEGIN { exit !(b < r * (1 - t)) }'; then
+            printf 'The machine became slow during the test (%s MB/s, baseline median %s MB/s): the run is not added to the baseline.\n\n' \
+              "$after" "$REF" >> "$GITHUB_STEP_SUMMARY"
+            echo "slowed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # The AWS credentials are catalog properties in Fusion; the results artifact is readable by
       # anyone who can read the repository, so they are cut out of every collected file.
       - name: Collect stack logs
-        if: always()
+        if: always() && steps.gate.outputs.ok == 'true'
         run: |
           ./integration-tests/scripts/stack.sh logs "$OUT/results/logs"
           for secret in "${AWS_SECRET_ACCESS_KEY:-}" "${AWS_SESSION_TOKEN:-}" "${AWS_ACCESS_KEY_ID:-}"; do
@@ -256,50 +374,133 @@ jobs:
           done
 
       - name: Upload results
-        if: always()
+        if: always() && steps.gate.outputs.ok == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: performance-results-${{ github.run_id }}-${{ matrix.type }}
+          name: performance-results-${{ github.run_id }}-${{ matrix.type }}-${{ matrix.run }}-attempt${{ env.ATTEMPT }}
           path: ${{ env.OUT }}/results
 
-      # Written by the test only on exit code 0, and only for a push: the fetched baseline with this
-      # type's run added. save-baseline merges the three. Overwritten when a failed job is re-run.
+      # A machine faster than the baseline's, or one that became slow, leaves the baseline as it
+      # was: this type's part is the fetched baseline.
+      - name: Leave this run out of the baseline
+        if: >-
+          success() && steps.gate.outputs.ok == 'true' && env.SAVE_BASELINE == 'true' && env.SEED != 'true'
+          && (steps.gate.outputs.save == 'false' || steps.recheck.outputs.slowed == 'true')
+        run: cp "$OUT/baseline-in/baseline.json" "$OUT/baseline-out/baseline.json"
+
+      # Written by the test only on exit code 0: the fetched baseline with this type's run added (a
+      # seed run: a new baseline with only this run). save-baseline merges the parts.
       - name: Upload this type's baseline
-        if: success() && github.event_name == 'push'
+        if: success() && steps.gate.outputs.ok == 'true' && env.SAVE_BASELINE == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: performance-baseline-part-${{ github.run_id }}-${{ matrix.type }}
+          name: performance-baseline-part-${{ github.run_id }}-${{ matrix.type }}-${{ matrix.run }}
           path: ${{ env.OUT }}/baseline-out/baseline.json
           retention-days: 1
           if-no-files-found: error
           overwrite: true
 
       - name: Stop the stack
-        if: always()
+        if: always() && steps.gate.outputs.ok == 'true'
         run: ./integration-tests/scripts/stack.sh down
 
-  # The branch's one baseline: each type's history from the job that ran it. Only when every job
-  # passed; one failed, cancelled or skipped type saves nothing for this push.
+  # The types whose first machine failed the CPU benchmark gate.
+  gate-rejections:
+    name: Types to run again on a new runner
+    needs: performance-regression
+    if: always() && inputs.seed != true
+    runs-on: ubuntu-latest
+    outputs:
+      types: ${{ steps.list.outputs.types }}
+    steps:
+      - name: List the rejections
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          types="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq "[.artifacts[].name | select(startswith(\"performance-gate-$GITHUB_RUN_ID-\"))
+                   | ltrimstr(\"performance-gate-$GITHUB_RUN_ID-\")]")"
+          echo "types=$types" >> "$GITHUB_OUTPUT"
+          echo "Run again on a new runner: $types"
+
+  # One more attempt per rejected type, each on a new runner; a second slow machine ends it.
+  performance-regression-retry:
+    name: Compaction performance regression (${{ matrix.type }}, new runner)
+    needs: gate-rejections
+    if: always() && needs.gate-rejections.result == 'success' && needs.gate-rejections.outputs.types != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        type: ${{ fromJSON(needs.gate-rejections.outputs.types) }}
+        run: [1]
+    runs-on: ${{ vars.PERF_RUNNER || 'ubuntu-latest' }}
+    environment: integration-tests
+    timeout-minutes: 120
+    env: *perf-env
+    steps: *perf-steps
+
+  # Master's one baseline. A push: each type's history from the job that ran it, only when every
+  # type passed. The seed: the passing runs whose machine scored within GATE_TOLERANCE of the seed's
+  # median score, at least 3 and up to 5 per type (a failed seed job only leaves its run out).
   save-baseline:
     name: Save the baseline
-    needs: performance-regression
-    if: github.event_name == 'push' && needs.performance-regression.result == 'success'
+    needs: [performance-regression, gate-rejections, performance-regression-retry]
+    if: >-
+      always()
+      && (github.ref_name == 'master' || github.ref_name == 'chore(tests)/performance-regression')
+      && (inputs.seed == true
+          || (github.event_name == 'push'
+              && needs.performance-regression.result == 'success'
+              && (needs.performance-regression-retry.result == 'success'
+                  || needs.performance-regression-retry.result == 'skipped')))
     runs-on: ubuntu-latest
+    env:
+      GATE_TOLERANCE: '0.03'
     steps:
-      - name: Download the three types' baselines
+      # TEMPORARY: the PR branch's own baseline while testing; always master's once the branch
+      # trigger is removed.
+      - name: Name the baseline
+        run: echo "BASELINE_ARTIFACT=performance-baseline-${GITHUB_REF_NAME//\//-}" >> "$GITHUB_ENV"
+
+      - name: Download the types' baselines
         uses: actions/download-artifact@v4
         with:
           pattern: performance-baseline-part-${{ github.run_id }}-*
           path: parts
 
-      - name: Merge them
+      - name: Merge a push's three types
+        if: inputs.seed != true
         run: |
-          part() { echo "parts/performance-baseline-part-${GITHUB_RUN_ID}-$1/baseline.json"; }
+          part() { echo "parts/performance-baseline-part-${GITHUB_RUN_ID}-$1-1/baseline.json"; }
           jq -n --slurpfile minor "$(part minor)" --slurpfile major "$(part major)" \
             --slurpfile full "$(part full)" \
-            '{history: {MINOR: $minor[0].history.MINOR, MAJOR: $major[0].history.MAJOR,
+            '{dataset: $minor[0].dataset,
+              history: {MINOR: $minor[0].history.MINOR, MAJOR: $major[0].history.MAJOR,
                         FULL: $full[0].history.FULL}}' > baseline.json
-          echo "BASELINE_ARTIFACT=performance-baseline-${GITHUB_REF_NAME//\//-}" >> "$GITHUB_ENV"
+
+      - name: Merge the seed's runs
+        if: inputs.seed == true
+        run: |
+          jq -s --argjson tolerance "$GATE_TOLERANCE" '
+            def median: sort | if length % 2 == 1 then .[length / 2 | floor]
+                               else (.[length / 2 - 1] + .[length / 2]) / 2 end;
+            [.[] | .history | to_entries[] | .key as $type | .value[] | {type: $type, entry: .}] as $runs
+            | ([$runs[].entry.cpuBench | select(. != null)] | median) as $median
+            | {dataset: .[0].dataset,
+               history: ($runs
+                 | map(select(.entry.cpuBench != null
+                              and ((.entry.cpuBench / $median - 1) | fabs) <= $tolerance))
+                 | group_by(.type) | map({key: .[0].type, value: (map(.entry) | .[-5:])})
+                 | from_entries)}' parts/*/baseline.json > baseline.json
+          for type in MINOR MAJOR FULL; do
+            kept="$(jq --arg type "$type" '.history[$type] // [] | length' baseline.json)"
+            echo "$type: $kept runs kept"
+            if (( kept < 3 )); then
+              echo "::error::$type: only $kept seed runs on machines within the tolerance; run the seed again"
+              exit 1
+            fi
+          done
 
       - name: Upload the baseline
         uses: actions/upload-artifact@v4

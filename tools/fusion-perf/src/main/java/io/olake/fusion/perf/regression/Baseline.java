@@ -22,6 +22,7 @@ package io.olake.fusion.perf.regression;
 
 import io.olake.fusion.perf.core.CompactionResult;
 import io.olake.fusion.perf.core.CompactionType;
+import io.olake.fusion.perf.core.Dataset;
 import io.olake.fusion.perf.core.PerfException;
 import io.olake.fusion.perf.core.ResourceUsage;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.JsonNode;
@@ -41,9 +42,9 @@ import java.util.Optional;
 import java.util.function.Function;
 
 /**
- * Durations, resources and Q1 latencies of the last passing runs per type. Stored as one JSON file;
- * CI keeps it as a GitHub artifact per branch. To start a branch's baseline again, delete its
- * artifact.
+ * Durations, resources and Q1 latencies of the last passing runs per type, each with the CPU
+ * benchmark score and the machine it ran on, and the dataset they ran on. Stored as one JSON file;
+ * CI keeps it as a GitHub artifact of master, created by the workflow's seed run.
  */
 public final class Baseline {
   private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -55,14 +56,24 @@ public final class Baseline {
     private final String date;
     private final ResourceUsage resources;
     private final Long queryMs;
+    private final Double cpuBench;
+    private final String machine;
 
     public Entry(
-        long durationMs, String commit, String date, ResourceUsage resources, Long queryMs) {
+        long durationMs,
+        String commit,
+        String date,
+        ResourceUsage resources,
+        Long queryMs,
+        Double cpuBench,
+        String machine) {
       this.durationMs = durationMs;
       this.commit = commit;
       this.date = date;
       this.resources = resources;
       this.queryMs = queryMs;
+      this.cpuBench = cpuBench;
+      this.machine = machine;
     }
 
     public long durationMs() {
@@ -86,19 +97,53 @@ public final class Baseline {
     public Long queryMs() {
       return queryMs;
     }
+
+    /** The machine's CPU benchmark score before the run (MB/s), or null when not measured. */
+    public Double cpuBench() {
+      return cpuBench;
+    }
+
+    /** The machine the run ran on (CPU, VM size, region, image), or null when not known. */
+    public String machine() {
+      return machine;
+    }
   }
 
+  private final Dataset dataset;
   private final Map<CompactionType, List<Entry>> history;
 
-  private Baseline(Map<CompactionType, List<Entry>> history) {
+  private Baseline(Dataset dataset, Map<CompactionType, List<Entry>> history) {
+    this.dataset = dataset;
     Map<CompactionType, List<Entry>> copy = new EnumMap<>(CompactionType.class);
     history.forEach((type, entries) -> copy.put(type, List.copyOf(entries)));
     this.history = Collections.unmodifiableMap(copy);
   }
 
-  /** An empty baseline: every type is a first run. */
+  /** An empty baseline of no dataset: what a run without a baseline file reports against. */
   public static Baseline empty() {
-    return new Baseline(Map.of());
+    return new Baseline(null, Map.of());
+  }
+
+  /** An empty baseline for the dataset: what a seed run adds its run to. */
+  public static Baseline empty(Dataset dataset) {
+    return new Baseline(dataset, Map.of());
+  }
+
+  /** The dataset the runs ran on, or null when the file does not name one. */
+  public Dataset dataset() {
+    return dataset;
+  }
+
+  /** Whether the runs ran on this dataset: the same Sn metadata file and Sn snapshot id. */
+  public boolean isFor(Dataset other) {
+    return dataset != null
+        && dataset.snMetadataLocation().equals(other.snMetadataLocation())
+        && dataset.snSnapshotId() == other.snSnapshotId();
+  }
+
+  /** Whether the baseline holds no run of any type. */
+  public boolean isEmpty() {
+    return history.values().stream().allMatch(List::isEmpty);
   }
 
   /**
@@ -126,11 +171,19 @@ public final class Baseline {
                           entry.path("commit").asText(),
                           entry.path("date").asText(),
                           resources.isObject() ? resources(resources) : null,
-                          entry.hasNonNull("queryMs") ? entry.path("queryMs").asLong() : null));
+                          entry.hasNonNull("queryMs") ? entry.path("queryMs").asLong() : null,
+                          entry.hasNonNull("cpuBench") ? entry.path("cpuBench").asDouble() : null,
+                          entry.hasNonNull("machine") ? entry.path("machine").asText() : null));
                 }
                 history.put(CompactionType.parse(field.getKey()), entries);
               });
-      return Optional.of(new Baseline(history));
+      JsonNode datasetNode = root.path("dataset");
+      Dataset dataset =
+          datasetNode.hasNonNull("metadata") && datasetNode.hasNonNull("snapshotId")
+              ? new Dataset(
+                  datasetNode.path("metadata").asText(), datasetNode.path("snapshotId").asLong())
+              : null;
+      return Optional.of(new Baseline(dataset, history));
     } catch (IOException | RuntimeException e) {
       throw new PerfException("Failed to read baseline " + file + ": " + e.getMessage(), e);
     }
@@ -190,19 +243,35 @@ public final class Baseline {
             : (sorted.get(middle - 1) + sorted.get(middle)) / 2.0);
   }
 
-  /** This baseline with one passing run added per type, keeping the newest {@code keep} runs. */
-  public Baseline withRun(List<CompactionResult> results, String commit, String date, int keep) {
+  /**
+   * This baseline with one passing run added per type, keeping the newest {@code keep} runs. {@code
+   * cpuBench} and {@code machine} describe the machine the run ran on, or are null.
+   */
+  public Baseline withRun(
+      List<CompactionResult> results,
+      String commit,
+      String date,
+      int keep,
+      Double cpuBench,
+      String machine) {
     Map<CompactionType, List<Entry>> updated = new EnumMap<>(CompactionType.class);
     history.forEach((type, entries) -> updated.put(type, new ArrayList<>(entries)));
     for (CompactionResult result : results) {
       List<Entry> entries = updated.computeIfAbsent(result.type(), any -> new ArrayList<>());
       entries.add(
-          new Entry(result.durationMs(), commit, date, result.resources(), result.queryMs()));
+          new Entry(
+              result.durationMs(),
+              commit,
+              date,
+              result.resources(),
+              result.queryMs(),
+              cpuBench,
+              machine));
       while (entries.size() > keep) {
         entries.remove(0);
       }
     }
-    return new Baseline(updated);
+    return new Baseline(dataset, updated);
   }
 
   /** Writes the resources as baseline.json and results.json store them. */
@@ -266,6 +335,11 @@ public final class Baseline {
 
   public void write(Path file) {
     ObjectNode root = MAPPER.createObjectNode();
+    if (dataset != null) {
+      root.putObject("dataset")
+          .put("metadata", dataset.snMetadataLocation())
+          .put("snapshotId", dataset.snSnapshotId());
+    }
     ObjectNode historyNode = root.putObject("history");
     history.forEach(
         (type, entries) -> {
@@ -282,6 +356,12 @@ public final class Baseline {
             }
             if (entry.queryMs() != null) {
               node.put("queryMs", entry.queryMs());
+            }
+            if (entry.cpuBench() != null) {
+              node.put("cpuBench", entry.cpuBench());
+            }
+            if (entry.machine() != null) {
+              node.put("machine", entry.machine());
             }
           }
         });
