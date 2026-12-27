@@ -39,6 +39,7 @@ import io.olake.fusion.server.FusionServiceContainer;
 import io.olake.fusion.server.dashboard.DashboardServer;
 import io.olake.fusion.server.dashboard.JavalinJsonMapper;
 import io.olake.fusion.server.dashboard.response.ErrorResponse;
+import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.persistence.PersistentBase;
 import io.olake.fusion.server.persistence.mapper.TableProcessMapper;
 import io.olake.fusion.server.scheduler.inline.InlineTableExecutors;
@@ -119,10 +120,12 @@ public abstract class HealthApiTestBase extends AMSServiceTestBase {
   /** The server container the dashboard reads the table service from; tests may re-stub it. */
   protected FusionServiceContainer ams;
 
+  private static final HealthStore HEALTH_STORE = new HealthStore();
+
   @Before
   public void startApi() throws IOException {
     if (executorsSetUpFor != tableService()) {
-      InlineTableExecutors.getInstance().setup(tableService(), new Configurations());
+      InlineTableExecutors.getInstance().setup(tableService(), new Configurations(), HEALTH_STORE);
       executorsSetUpFor = tableService();
     }
     // as OLake-UI creates catalogs: no table cache, so every load sees the latest commit
@@ -144,6 +147,7 @@ public abstract class HealthApiTestBase extends AMSServiceTestBase {
             TABLE_MANAGER,
             OPTIMIZER_MANAGER,
             mock(TerminalManager.class),
+            HEALTH_STORE,
             ams);
     server =
         Javalin.create(

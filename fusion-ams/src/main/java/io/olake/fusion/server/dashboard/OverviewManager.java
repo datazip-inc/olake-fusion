@@ -215,7 +215,7 @@ public class OverviewManager extends PersistentBase {
       tableItem.setTableSize(tableSummary.getTotalFileSize());
       tableItem.setFileCount(tableSummary.getTotalFileCount());
       tableItem.setHealthScore(
-          tableSummary.getHealth() == null ? -1 : tableSummary.getHealth().getScore());
+          tableSummary.getHealth() == null ? -1 : tableSummary.getHealth().score());
     }
     tableItem.setAverageFileSize(
         tableItem.getFileCount() == 0 ? 0 : tableItem.getTableSize() / tableItem.getFileCount());

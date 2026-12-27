@@ -58,8 +58,8 @@ public class TestTableHealthApi extends HealthApiTestBase {
     JsonNode details = get(tablePath("shop", "orders") + "/details").result();
     JsonNode health = details.get("health");
     assertHealthRules(health);
-    Assert.assertEquals(stored.getScore(), health.get("score").asInt());
-    Assert.assertEquals(stored.getCheckedAt(), health.get("checkedAt").asLong());
+    Assert.assertEquals(stored.score(), health.get("score").asInt());
+    Assert.assertEquals(stored.checkedAt(), health.get("checkedAt").asLong());
     Assert.assertEquals(
         String.valueOf(table.currentSnapshot().snapshotId()), health.get("snapshotId").asText());
 
@@ -100,7 +100,7 @@ public class TestTableHealthApi extends HealthApiTestBase {
 
     TableHealth stored = check("demo", "legacy");
     summary = get(tablePath("demo", "legacy") + "/details").result().get("tableSummary");
-    Assert.assertEquals(stored.getScore(), summary.get("healthScore").asInt());
+    Assert.assertEquals(stored.score(), summary.get("healthScore").asInt());
 
     JsonNode tables = get("/api/ams/v1/catalogs/" + CATALOG + "/databases/demo/tables").result();
     Assert.assertEquals("legacy", tables.get(0).get("name").asText());
@@ -158,9 +158,9 @@ public class TestTableHealthApi extends HealthApiTestBase {
     // the scheduled check with no new commit
     check("demo", "quiet", false);
     JsonNode health = get(tablePath("demo", "quiet") + "/details").result().get("health");
-    Assert.assertTrue("checkedAt moved", health.get("checkedAt").asLong() > first.getCheckedAt());
-    Assert.assertEquals(first.getScore(), health.get("score").asInt());
-    Assert.assertEquals(String.valueOf(first.getSnapshotId()), health.get("snapshotId").asText());
+    Assert.assertTrue("checkedAt moved", health.get("checkedAt").asLong() > first.checkedAt());
+    Assert.assertEquals(first.score(), health.get("score").asInt());
+    Assert.assertEquals(String.valueOf(first.snapshotId()), health.get("snapshotId").asText());
     Assert.assertEquals(
         "no new history point",
         points,

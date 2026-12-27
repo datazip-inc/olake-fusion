@@ -221,7 +221,7 @@ public class TableSummaryMetrics extends AbstractTableMetrics {
 
   /** Follows the latest health result; null leaves the score not calculated. */
   public void refreshHealth(TableHealth health) {
-    healthScore = health == null ? -1L : health.getScore();
+    healthScore = health == null ? -1L : health.score();
   }
 
   public void refreshSnapshots(Table table) {

@@ -22,101 +22,17 @@ package io.olake.fusion.table.descriptor;
 
 /**
  * A table's health and totals at one point of a run: before it was planned, or after it. Stored as
- * JSON in the run summary; Jackson fills the fields through the getters' properties.
+ * JSON in the run summary; Jackson reads it through the record's constructor, and a field missing
+ * from older JSON is 0 or null.
+ *
+ * @param smallFiles small files a run can merge, as the SMALL_FILES check counts them
  */
-public class RunHealthInfo {
-  private Integer score;
-  private String snapshotId;
-  private long dataFiles;
-  // small files a run can merge, as the SMALL_FILES check counts them
-  private long smallFiles;
-  private long dataSize;
-  private long equalityDeleteFiles;
-  private long positionDeleteFiles;
-  private long records;
-
-  public RunHealthInfo() {}
-
-  public RunHealthInfo(
-      Integer score,
-      String snapshotId,
-      long dataFiles,
-      long smallFiles,
-      long dataSize,
-      long equalityDeleteFiles,
-      long positionDeleteFiles,
-      long records) {
-    this.score = score;
-    this.snapshotId = snapshotId;
-    this.dataFiles = dataFiles;
-    this.smallFiles = smallFiles;
-    this.dataSize = dataSize;
-    this.equalityDeleteFiles = equalityDeleteFiles;
-    this.positionDeleteFiles = positionDeleteFiles;
-    this.records = records;
-  }
-
-  public Integer getScore() {
-    return score;
-  }
-
-  public void setScore(Integer score) {
-    this.score = score;
-  }
-
-  public String getSnapshotId() {
-    return snapshotId;
-  }
-
-  public void setSnapshotId(String snapshotId) {
-    this.snapshotId = snapshotId;
-  }
-
-  public long getDataFiles() {
-    return dataFiles;
-  }
-
-  public void setDataFiles(long dataFiles) {
-    this.dataFiles = dataFiles;
-  }
-
-  public long getSmallFiles() {
-    return smallFiles;
-  }
-
-  public void setSmallFiles(long smallFiles) {
-    this.smallFiles = smallFiles;
-  }
-
-  public long getDataSize() {
-    return dataSize;
-  }
-
-  public void setDataSize(long dataSize) {
-    this.dataSize = dataSize;
-  }
-
-  public long getEqualityDeleteFiles() {
-    return equalityDeleteFiles;
-  }
-
-  public void setEqualityDeleteFiles(long equalityDeleteFiles) {
-    this.equalityDeleteFiles = equalityDeleteFiles;
-  }
-
-  public long getPositionDeleteFiles() {
-    return positionDeleteFiles;
-  }
-
-  public void setPositionDeleteFiles(long positionDeleteFiles) {
-    this.positionDeleteFiles = positionDeleteFiles;
-  }
-
-  public long getRecords() {
-    return records;
-  }
-
-  public void setRecords(long records) {
-    this.records = records;
-  }
-}
+public record RunHealthInfo(
+    Integer score,
+    String snapshotId,
+    long dataFiles,
+    long smallFiles,
+    long dataSize,
+    long equalityDeleteFiles,
+    long positionDeleteFiles,
+    long records) {}

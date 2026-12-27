@@ -27,6 +27,7 @@ import static org.mockito.Mockito.when;
 import io.olake.fusion.ServerTableIdentifier;
 import io.olake.fusion.TableFormat;
 import io.olake.fusion.TableRuntime;
+import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.persistence.SnapshotExpiryTestBase;
 import io.olake.fusion.server.table.TableService;
 import io.olake.fusion.server.utils.SnowflakeIdGenerator;
@@ -65,14 +66,14 @@ public class TestSnapshotExpiryHistoryCleanup extends SnapshotExpiryTestBase {
     when(tableService.contains(any())).thenReturn(true);
 
     // keeps 3 per table: only the oldest run of the table goes
-    new OptimizingExpiringExecutor(tableService, 1, 3).execute(table(TABLE_ID));
+    new OptimizingExpiringExecutor(tableService, 1, 3, new HealthStore()).execute(table(TABLE_ID));
     List<Map<String, Object>> runs = runs(TABLE_ID);
     Assert.assertEquals(3, runs.size());
     Assert.assertTrue(
         runs.stream().noneMatch(r -> ((Number) r.get("process_id")).longValue() == runIds[0]));
 
     // with the real limit, old runs are kept
-    new OptimizingExpiringExecutor(tableService, 1).execute(table(TABLE_ID));
+    new OptimizingExpiringExecutor(tableService, 1, new HealthStore()).execute(table(TABLE_ID));
     Assert.assertEquals(3, runs(TABLE_ID).size());
     Assert.assertEquals("another table is not touched", 1, runs(TABLE_ID + 1).size());
   }

@@ -20,6 +20,7 @@
 
 package io.olake.fusion.server.health;
 
+import io.olake.fusion.server.health.PartitionFileCounts.PartitionCount;
 import io.olake.fusion.table.HealthCounts;
 
 import java.util.Collection;
@@ -27,33 +28,41 @@ import java.util.Map;
 
 /**
  * A table's data files per partition: the stored ones, and those one check counted, to store after
- * it ({@link HealthPartitionStore#save}). Keeps the lone small and medium files in the check's
- * counts in step with them.
+ * it ({@link HealthStore#save}). Keeps the unmergeable small and medium files in the check's counts
+ * in step with them.
  */
-public abstract class PartitionRows {
+public class PartitionRows {
   /** New snapshots touching more partitions than this are counted with a full scan. */
   static final int MAX_CHANGED_PARTITIONS = 10_000;
 
+  /**
+   * Reads the stored partitions among {@code keys} (a partition not stored has no data files), or
+   * null when they are not stored as of {@code snapshotId}.
+   */
+  @FunctionalInterface
+  public interface Lookup {
+    Map<String, PartitionCount> stored(long snapshotId, Collection<String> keys);
+  }
+
+  private final Lookup lookup;
   private PartitionFileCounts counted = new PartitionFileCounts();
   private boolean replaceAll;
 
-  /**
-   * The stored partitions among {@code keys} (a partition not stored has no data files), or null
-   * when they are not stored as of {@code snapshotId}.
-   */
-  protected abstract Map<String, int[]> stored(long snapshotId, Collection<String> keys);
+  public PartitionRows(Lookup lookup) {
+    this.lookup = lookup;
+  }
 
   /**
-   * Adds {@code change} on to the partitions stored as of {@code snapshotId}, and moves the lone
-   * files in {@code counts} by lone(after) − lone(before). False when the check must scan in full:
-   * they are not stored as of that snapshot, too many partitions changed, or a count would go below
-   * zero.
+   * Adds {@code change} on to the partitions stored as of {@code snapshotId}, and moves the
+   * unmergeable files in {@code counts} by the change in them. False when the check must scan in
+   * full: they are not stored as of that snapshot, too many partitions changed, or a count would go
+   * below zero.
    */
   boolean addOn(PartitionFileCounts change, long snapshotId, HealthCounts counts) {
     if (change.keys().size() > MAX_CHANGED_PARTITIONS) {
       return false;
     }
-    Map<String, int[]> found = stored(snapshotId, change.keys());
+    Map<String, PartitionCount> found = lookup.stored(snapshotId, change.keys());
     if (found == null) {
       return false;
     }
@@ -62,17 +71,21 @@ public abstract class PartitionRows {
     if (after == null) {
       return false;
     }
-    counts.setLoneFiles(
-        counts.getLoneSmallFiles() + after.loneSmallFiles() - before.loneSmallFiles(),
-        counts.getLoneMediumFiles() + after.loneMediumFiles() - before.loneMediumFiles());
+    counts.setUnmergeableFiles(
+        counts.getUnmergeableSmallFiles()
+            + after.unmergeableSmallFiles()
+            - before.unmergeableSmallFiles(),
+        counts.getUnmergeableMediumFiles()
+            + after.unmergeableMediumFiles()
+            - before.unmergeableMediumFiles());
     counted = after;
     replaceAll = false;
     return true;
   }
 
-  /** A full scan's partitions: they replace the stored ones, and give the lone files. */
+  /** A full scan's partitions: they replace the stored ones, and give the unmergeable files. */
   void replaceAll(PartitionFileCounts all, HealthCounts counts) {
-    counts.setLoneFiles(all.loneSmallFiles(), all.loneMediumFiles());
+    counts.setUnmergeableFiles(all.unmergeableSmallFiles(), all.unmergeableMediumFiles());
     counted = all;
     replaceAll = true;
   }

@@ -22,6 +22,7 @@ package io.olake.fusion.server.scheduler.inline;
 
 import io.olake.fusion.config.Configurations;
 import io.olake.fusion.server.FusionManagementConf;
+import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.table.TableService;
 import io.olake.fusion.server.utils.Telemetry;
 import org.slf4j.Logger;
@@ -46,7 +47,7 @@ public class InlineTableExecutors {
     return instance;
   }
 
-  public void setup(TableService tableService, Configurations conf) {
+  public void setup(TableService tableService, Configurations conf, HealthStore healthStore) {
     if (conf.getBoolean(FusionManagementConf.EXPIRE_SNAPSHOTS_ENABLED)) {
       this.snapshotsExpiringExecutor =
           new SnapshotsExpiringExecutor(
@@ -76,12 +77,13 @@ public class InlineTableExecutors {
       LOG.warn(
           "{} is deprecated and ignored: each table keeps its newest {} runs",
           FusionManagementConf.OPTIMIZING_RUNTIME_DATA_KEEP_DAYS.key(),
-          OptimizingExpiringExecutor.KEEP_RUNS);
+          OptimizingExpiringExecutor.KEEP_PER_TABLE);
     }
     this.optimizingExpiringExecutor =
         new OptimizingExpiringExecutor(
             tableService,
-            conf.getInteger(FusionManagementConf.OPTIMIZING_RUNTIME_DATA_EXPIRE_INTERVAL_HOURS));
+            conf.getInteger(FusionManagementConf.OPTIMIZING_RUNTIME_DATA_EXPIRE_INTERVAL_HOURS),
+            healthStore);
     this.tableRefreshingExecutor =
         new TableRuntimeRefreshExecutor(
             tableService,
@@ -91,7 +93,8 @@ public class InlineTableExecutors {
         new TableHealthScoreExecutor(
             tableService,
             conf.getInteger(FusionManagementConf.REFRESH_TABLES_THREAD_COUNT),
-            conf.get(FusionManagementConf.REFRESH_TABLES_INTERVAL).toMillis());
+            conf.get(FusionManagementConf.REFRESH_TABLES_INTERVAL).toMillis(),
+            healthStore);
     if (conf.getBoolean(FusionManagementConf.DATA_EXPIRATION_ENABLED)) {
       this.dataExpiringExecutor =
           new DataExpiringExecutor(

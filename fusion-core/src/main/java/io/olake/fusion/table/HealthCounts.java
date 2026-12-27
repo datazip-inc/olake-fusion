@@ -20,6 +20,7 @@
 
 package io.olake.fusion.table;
 
+import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.annotation.JsonAlias;
 import org.apache.iceberg.ContentFile;
 import org.apache.iceberg.FileContent;
 
@@ -37,12 +38,15 @@ public class HealthCounts {
   private long dataFiles;
   private long dataSize;
   private long records;
-  // data files at fragment size or less, and their bytes
-  private long fragmentFiles;
-  private long fragmentBytes;
-  // data files above fragment size but below the minimum target size, and their bytes
-  private long undersizedFiles;
-  private long undersizedBytes;
+  // data files at fragment size or less (the planner's fragments); the alias reads counts stored by
+  // earlier builds
+  @JsonAlias("fragmentFiles")
+  private long smallFiles;
+  // data files above fragment size but below the minimum target size (the planner's undersized
+  // files)
+  @JsonAlias("undersizedFiles")
+  private long mediumFiles;
+
   private long equalityDeleteFiles;
   private long equalityDeleteRecords;
   // of those, delete files with no partition and their rows: global deletes, which every data
@@ -51,10 +55,12 @@ public class HealthCounts {
   private long globalEqualityDeleteRecords;
   private long positionDeleteFiles;
   private long positionDeleteRecords;
-  // small (medium) files that are the only small (medium) file in their partition: a Lite or
-  // Medium run has nothing to merge them with
-  private long loneSmallFiles;
-  private long loneMediumFiles;
+  // small (medium) files a run cannot merge: the only small (medium) file in their partition
+  @JsonAlias("loneSmallFiles")
+  private long unmergeableSmallFiles;
+
+  @JsonAlias("loneMediumFiles")
+  private long unmergeableMediumFiles;
   // snapshots past the keep time that snapshot expiry would remove
   private long expiredSnapshots;
 
@@ -67,8 +73,8 @@ public class HealthCounts {
   }
 
   /**
-   * Adds (sign 1) or removes (sign -1) one file. A data file counts as a fragment, an undersized
-   * file or neither by its size.
+   * Adds (sign 1) or removes (sign -1) one file. A data file counts as small, medium or neither by
+   * its size.
    */
   public void add(ContentFile<?> file, int sign) {
     long fileRecords = sign * file.recordCount();
@@ -88,11 +94,9 @@ public class HealthCounts {
       dataSize += sign * size;
       records += fileRecords;
       if (size <= fragmentSize) {
-        fragmentFiles += sign;
-        fragmentBytes += sign * size;
+        smallFiles += sign;
       } else if (size <= minTargetSize) {
-        undersizedFiles += sign;
-        undersizedBytes += sign * size;
+        mediumFiles += sign;
       }
     }
   }
@@ -118,31 +122,27 @@ public class HealthCounts {
     return dataFiles < 0
         || dataSize < 0
         || records < 0
-        || fragmentFiles < 0
-        || fragmentBytes < 0
-        || undersizedFiles < 0
-        || undersizedBytes < 0
+        || smallFiles < 0
+        || mediumFiles < 0
         || equalityDeleteFiles < 0
         || equalityDeleteRecords < 0
         || globalEqualityDeleteFiles < 0
         || globalEqualityDeleteRecords < 0
         || positionDeleteFiles < 0
         || positionDeleteRecords < 0
-        || loneSmallFiles < 0
-        || loneMediumFiles < 0;
+        || unmergeableSmallFiles < 0
+        || unmergeableMediumFiles < 0;
   }
 
   public HealthCounts copy() {
     HealthCounts copy = new HealthCounts(targetSize, fragmentSize, minTargetSize);
-    copy.loneSmallFiles = loneSmallFiles;
-    copy.loneMediumFiles = loneMediumFiles;
+    copy.unmergeableSmallFiles = unmergeableSmallFiles;
+    copy.unmergeableMediumFiles = unmergeableMediumFiles;
     copy.dataFiles = dataFiles;
     copy.dataSize = dataSize;
     copy.records = records;
-    copy.fragmentFiles = fragmentFiles;
-    copy.fragmentBytes = fragmentBytes;
-    copy.undersizedFiles = undersizedFiles;
-    copy.undersizedBytes = undersizedBytes;
+    copy.smallFiles = smallFiles;
+    copy.mediumFiles = mediumFiles;
     copy.equalityDeleteFiles = equalityDeleteFiles;
     copy.equalityDeleteRecords = equalityDeleteRecords;
     copy.globalEqualityDeleteFiles = globalEqualityDeleteFiles;
@@ -177,20 +177,12 @@ public class HealthCounts {
     return records;
   }
 
-  public long getFragmentFiles() {
-    return fragmentFiles;
+  public long getSmallFiles() {
+    return smallFiles;
   }
 
-  public long getFragmentBytes() {
-    return fragmentBytes;
-  }
-
-  public long getUndersizedFiles() {
-    return undersizedFiles;
-  }
-
-  public long getUndersizedBytes() {
-    return undersizedBytes;
+  public long getMediumFiles() {
+    return mediumFiles;
   }
 
   public long getEqualityDeleteFiles() {
@@ -217,27 +209,27 @@ public class HealthCounts {
     return positionDeleteRecords;
   }
 
-  public long getLoneSmallFiles() {
-    return loneSmallFiles;
+  public long getUnmergeableSmallFiles() {
+    return unmergeableSmallFiles;
   }
 
-  public long getLoneMediumFiles() {
-    return loneMediumFiles;
+  public long getUnmergeableMediumFiles() {
+    return unmergeableMediumFiles;
   }
 
-  public void setLoneFiles(long loneSmallFiles, long loneMediumFiles) {
-    this.loneSmallFiles = loneSmallFiles;
-    this.loneMediumFiles = loneMediumFiles;
+  public void setUnmergeableFiles(long unmergeableSmallFiles, long unmergeableMediumFiles) {
+    this.unmergeableSmallFiles = unmergeableSmallFiles;
+    this.unmergeableMediumFiles = unmergeableMediumFiles;
   }
 
   /** Small files a run can merge: those that share their partition with another small file. */
   public long mergeableSmallFiles() {
-    return Math.max(0, fragmentFiles - loneSmallFiles);
+    return Math.max(0, smallFiles - unmergeableSmallFiles);
   }
 
   /** Medium files a run can merge: those that share their partition with another medium file. */
   public long mergeableMediumFiles() {
-    return Math.max(0, undersizedFiles - loneMediumFiles);
+    return Math.max(0, mediumFiles - unmergeableMediumFiles);
   }
 
   public long getExpiredSnapshots() {

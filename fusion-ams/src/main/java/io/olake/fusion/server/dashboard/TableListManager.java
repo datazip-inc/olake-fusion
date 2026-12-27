@@ -104,7 +104,7 @@ public class TableListManager {
   }
 
   private static Integer score(DefaultTableRuntime table) {
-    return table.getTableHealth() == null ? null : table.getTableHealth().getScore();
+    return table.getTableHealth() == null ? null : table.getTableHealth().score();
   }
 
   private List<TableListItem> toItems(List<DefaultTableRuntime> tables, boolean withProblems) {
@@ -114,7 +114,7 @@ public class TableListManager {
     return tables.stream()
         .map(
             t ->
-                new TableListItem(
+                TableListItem.of(
                     t,
                     lastRuns.getOrDefault(t.getTableIdentifier().getId(), TableListItem.noRuns()),
                     withProblems ? HealthInfoUtil.listProblems(t.getTableHealth()) : null))

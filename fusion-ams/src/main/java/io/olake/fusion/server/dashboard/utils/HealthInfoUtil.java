@@ -24,7 +24,6 @@ import io.olake.fusion.server.dashboard.model.HealthHistory;
 import io.olake.fusion.server.dashboard.model.OverviewSummary;
 import io.olake.fusion.server.dashboard.model.TableListItem;
 import io.olake.fusion.server.health.HealthCheckType;
-import io.olake.fusion.server.health.HealthHistoryStore;
 import io.olake.fusion.server.health.HealthStatus;
 import io.olake.fusion.server.health.RunHealthSummary;
 import io.olake.fusion.server.persistence.HealthHistoryRow;
@@ -35,6 +34,7 @@ import io.olake.fusion.table.HealthCounts;
 import io.olake.fusion.table.TableHealth;
 import io.olake.fusion.table.descriptor.RunHealthInfo;
 import io.olake.fusion.table.descriptor.TableHealthInfo;
+import io.olake.fusion.utils.JacksonUtil;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -63,14 +63,14 @@ public final class HealthInfoUtil {
           null, HealthStatus.NOT_DETERMINED, statusReason(null), null, null, null, List.of(), null);
     }
     return new TableHealthInfo(
-        health.getScore(),
-        health.getStatus(),
+        health.score(),
+        health.status(),
         statusReason(health),
         suggestedRun(health),
-        String.valueOf(health.getSnapshotId()),
-        health.getCheckedAt(),
-        health.getChecks().stream().map(c -> toCheck(c, health)).collect(Collectors.toList()),
-        metrics(health.getCounts()));
+        String.valueOf(health.snapshotId()),
+        health.checkedAt(),
+        health.checks().stream().map(c -> toCheck(c, health)).collect(Collectors.toList()),
+        metrics(health.counts()));
   }
 
   /**
@@ -88,7 +88,7 @@ public final class HealthInfoUtil {
         tables.stream()
             .map(DefaultTableRuntime::getTableHealth)
             .filter(Objects::nonNull)
-            .map(TableHealth::getCheckedAt)
+            .map(TableHealth::checkedAt)
             .min(Comparator.naturalOrder())
             .orElse(null);
     return new OverviewSummary.Health(
@@ -104,11 +104,11 @@ public final class HealthInfoUtil {
    * (the "Configure" button on Insights); null when every check is OK.
    */
   public static String suggestedRun(TableHealth health) {
-    return health.getChecks().stream()
-        .filter(c -> !HealthStatus.OK.equals(c.getStatus()))
-        .filter(c -> HealthCheckType.of(c.getCheck()) != null)
-        .max(Comparator.comparingDouble(HealthCheckResult::getAddedLatency))
-        .map(c -> HealthCheckType.of(c.getCheck()).fixedBy(c))
+    return health.checks().stream()
+        .filter(c -> !HealthStatus.OK.equals(c.status()))
+        .filter(c -> HealthCheckType.of(c.check()) != null)
+        .max(Comparator.comparingDouble(HealthCheckResult::addedLatency))
+        .map(c -> HealthCheckType.of(c.check()).fixedBy(c))
         .orElse(null);
   }
 
@@ -140,7 +140,7 @@ public final class HealthInfoUtil {
                         row.getOperation(),
                         SnapshotWriter.of(row.getProducer(), olakeCreated).name(),
                         row.getScore(),
-                        roundValues(HealthHistoryStore.checkValues(row)),
+                        roundValues(checkValues(row)),
                         toRun(runsBySnapshot.get(String.valueOf(row.getSnapshotId())))))
             .collect(Collectors.toList());
     return new HealthHistory(limits(), failedRuns, points);
@@ -179,21 +179,20 @@ public final class HealthInfoUtil {
   private static HealthHistory.Totals toTotals(RunHealthInfo health) {
     return health == null
         ? null
-        : new HealthHistory.Totals(
-            health.getDataFiles(), health.getSmallFiles(), health.getDataSize());
+        : new HealthHistory.Totals(health.dataFiles(), health.smallFiles(), health.dataSize());
   }
 
   /** The checks that are Warning or Critical, worst first. */
   public static List<String> problems(TableHealth health) {
     return problemChecks(health).stream()
-        .map(HealthCheckResult::getCheck)
+        .map(HealthCheckResult::check)
         .collect(Collectors.toList());
   }
 
   /** The tables list's problems (API 2): each Warning or Critical check with its status. */
   public static List<TableListItem.Problem> listProblems(TableHealth health) {
     return problemChecks(health).stream()
-        .map(c -> new TableListItem.Problem(c.getCheck(), c.getStatus()))
+        .map(c -> new TableListItem.Problem(c.check(), c.status()))
         .collect(Collectors.toList());
   }
 
@@ -201,11 +200,11 @@ public final class HealthInfoUtil {
     if (health == null) {
       return List.of();
     }
-    return health.getChecks().stream()
-        .filter(c -> !HealthStatus.OK.equals(c.getStatus()))
+    return health.checks().stream()
+        .filter(c -> !HealthStatus.OK.equals(c.status()))
         .sorted(
-            Comparator.comparingInt((HealthCheckResult c) -> HealthStatus.rank(c.getStatus()))
-                .thenComparingDouble(HealthCheckResult::getAddedLatency)
+            Comparator.comparingInt((HealthCheckResult c) -> HealthStatus.rank(c.status()))
+                .thenComparingDouble(HealthCheckResult::addedLatency)
                 .reversed())
         .collect(Collectors.toList());
   }
@@ -218,12 +217,12 @@ public final class HealthInfoUtil {
     if (health == null) {
       return "Not checked yet.";
     }
-    int score = health.getScore();
+    int score = health.score();
     if (score >= HealthStatus.HEALTHY_SCORE) {
       List<String> critical =
-          health.getChecks().stream()
-              .filter(c -> HealthStatus.CRITICAL.equals(c.getStatus()))
-              .map(c -> checkName(c.getCheck()))
+          health.checks().stream()
+              .filter(c -> HealthStatus.CRITICAL.equals(c.status()))
+              .map(c -> checkName(c.check()))
               .collect(Collectors.toList());
       if (!critical.isEmpty()) {
         return String.format(
@@ -247,10 +246,10 @@ public final class HealthInfoUtil {
                 "is between %d and %d", HealthStatus.WARNING_SCORE, HealthStatus.HEALTHY_SCORE - 1)
             : String.format("is below %d", HealthStatus.WARNING_SCORE);
     String worst =
-        health.getChecks().stream()
-            .filter(c -> c.getAddedLatency() > 0)
-            .max(Comparator.comparingDouble(HealthCheckResult::getAddedLatency))
-            .map(c -> List.of(checkName(c.getCheck())))
+        health.checks().stream()
+            .filter(c -> c.addedLatency() > 0)
+            .max(Comparator.comparingDouble(HealthCheckResult::addedLatency))
+            .map(c -> List.of(checkName(c.check())))
             .map(
                 name ->
                     String.format(
@@ -259,7 +258,7 @@ public final class HealthInfoUtil {
             .orElse("");
     // the score is low from several small costs together, while each check is under its limit
     boolean noCheckPastLimit =
-        health.getChecks().stream().allMatch(c -> HealthStatus.OK.equals(c.getStatus()));
+        health.checks().stream().allMatch(c -> HealthStatus.OK.equals(c.status()));
     if (!worst.isEmpty() && noCheckPastLimit) {
       worst = worst.substring(0, worst.length() - 1) + "; no single check is past its limit.";
     }
@@ -291,12 +290,12 @@ public final class HealthInfoUtil {
 
   private static TableHealthInfo.Check toCheck(HealthCheckResult check, TableHealth health) {
     return new TableHealthInfo.Check(
-        check.getCheck(),
-        check.getStatus(),
-        round(check.getAddedLatency()),
-        round(check.getValue()),
-        check.getWarningLimit(),
-        check.getCriticalLimit(),
+        check.check(),
+        check.status(),
+        round(check.addedLatency()),
+        round(check.value()),
+        check.warningLimit(),
+        check.criticalLimit(),
         reason(check, health));
   }
 
@@ -305,24 +304,30 @@ public final class HealthInfoUtil {
    * run that fixes it. Null for a check this version does not know.
    */
   public static String reason(HealthCheckResult check, TableHealth health) {
-    HealthCheckType type = HealthCheckType.of(check.getCheck());
+    HealthCheckType type = HealthCheckType.of(check.check());
     if (type == null) {
       return null;
     }
-    if (HealthStatus.OK.equals(check.getStatus())) {
-      boolean warning = check.getWarningLimit() != null;
+    if (HealthStatus.OK.equals(check.status())) {
+      boolean warning = check.warningLimit() != null;
       return String.format(
           "%s; under the %s %s limit.",
           type.describeValue(check, health, false),
-          type.formatLimit(check, warning ? check.getWarningLimit() : check.getCriticalLimit()),
+          type.formatLimit(check, warning ? check.warningLimit() : check.criticalLimit()),
           warning ? "warning" : "critical");
     }
-    boolean critical = HealthStatus.CRITICAL.equals(check.getStatus());
+    boolean critical = HealthStatus.CRITICAL.equals(check.status());
     return String.format(
         "%s; %s limit is %s. %s",
         type.describeValue(check, health, true),
         critical ? "critical" : "warning",
-        type.formatLimit(check, critical ? check.getCriticalLimit() : check.getWarningLimit()),
+        type.formatLimit(check, critical ? check.criticalLimit() : check.warningLimit()),
         type.impact());
+  }
+
+  // a history row's check values, by check id, in the order the APIs return checks
+  @SuppressWarnings("unchecked")
+  private static Map<String, Double> checkValues(HealthHistoryRow row) {
+    return JacksonUtil.parseObject(row.getChecks(), LinkedHashMap.class);
   }
 }

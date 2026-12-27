@@ -90,65 +90,13 @@ public class OverviewSummary {
     this.health = health;
   }
 
-  /** Tables per health tier, tables with optimizing off, and the oldest check among them. */
-  public static class Health {
-    private long healthy;
-    private long warning;
-    private long critical;
-    private long optimizingOff;
-    // null when no counted table has been checked yet
-    private Long checkedAt;
-
-    public Health() {}
-
-    public Health(long healthy, long warning, long critical, long optimizingOff, Long checkedAt) {
-      this.healthy = healthy;
-      this.warning = warning;
-      this.critical = critical;
-      this.optimizingOff = optimizingOff;
-      this.checkedAt = checkedAt;
-    }
-
-    public long getHealthy() {
-      return healthy;
-    }
-
-    public void setHealthy(long healthy) {
-      this.healthy = healthy;
-    }
-
-    public long getWarning() {
-      return warning;
-    }
-
-    public void setWarning(long warning) {
-      this.warning = warning;
-    }
-
-    public long getCritical() {
-      return critical;
-    }
-
-    public void setCritical(long critical) {
-      this.critical = critical;
-    }
-
-    public long getOptimizingOff() {
-      return optimizingOff;
-    }
-
-    public void setOptimizingOff(long optimizingOff) {
-      this.optimizingOff = optimizingOff;
-    }
-
-    public Long getCheckedAt() {
-      return checkedAt;
-    }
-
-    public void setCheckedAt(Long checkedAt) {
-      this.checkedAt = checkedAt;
-    }
-  }
+  /**
+   * Tables per health tier, tables with optimizing off, and the oldest check among them.
+   *
+   * @param checkedAt null when no counted table has been checked yet
+   */
+  public record Health(
+      long healthy, long warning, long critical, long optimizingOff, Long checkedAt) {}
 
   @Override
   public String toString() {

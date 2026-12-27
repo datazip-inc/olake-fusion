@@ -54,8 +54,8 @@ public class TestOverviewSummaryApi extends HealthApiTestBase {
     TableHealth first = check("demo", "healthy");
     TableHealth second = check("demo", "deletes");
     check("shop", "off");
-    Assert.assertEquals("HEALTHY", first.getStatus());
-    Assert.assertEquals("CRITICAL", second.getStatus());
+    Assert.assertEquals("HEALTHY", first.status());
+    Assert.assertEquals("CRITICAL", second.status());
 
     JsonNode summary = get("/api/ams/v1/overview/summary").result();
     JsonNode health = summary.get("health");
@@ -64,7 +64,7 @@ public class TestOverviewSummaryApi extends HealthApiTestBase {
     Assert.assertEquals(1, health.get("critical").asInt());
     Assert.assertFalse(health.has("notDetermined"));
     Assert.assertEquals(1, health.get("optimizingOff").asInt());
-    Assert.assertEquals("oldest check", first.getCheckedAt(), health.get("checkedAt").asLong());
+    Assert.assertEquals("oldest check", first.checkedAt(), health.get("checkedAt").asLong());
     Assert.assertEquals(3, summary.get("tableCnt").asInt());
     Assert.assertEquals(1, summary.get("catalogCnt").asInt());
 
@@ -103,10 +103,10 @@ public class TestOverviewSummaryApi extends HealthApiTestBase {
   @Test
   public void checkedAtMovesWhenNothingChanged() throws InterruptedException {
     append(createTable("demo", "quiet", false, SMALL_TARGET), 0, 1, 10);
-    long first = check("demo", "quiet").getCheckedAt();
+    long first = check("demo", "quiet").checkedAt();
     Thread.sleep(20);
     // the scheduled check of a table with no new commit
-    long second = check("demo", "quiet", false).getCheckedAt();
+    long second = check("demo", "quiet", false).checkedAt();
     Assert.assertTrue("checkedAt moves on a check with nothing new", second > first);
     Assert.assertEquals(
         second,

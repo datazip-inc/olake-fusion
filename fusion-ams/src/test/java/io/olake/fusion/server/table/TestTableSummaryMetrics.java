@@ -47,6 +47,7 @@ import io.olake.fusion.metrics.Gauge;
 import io.olake.fusion.metrics.Metric;
 import io.olake.fusion.metrics.MetricDefine;
 import io.olake.fusion.metrics.MetricKey;
+import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.manager.MetricManager;
 import io.olake.fusion.server.optimizing.OptimizingTestHelpers;
 import io.olake.fusion.server.scheduler.inline.TableHealthScoreExecutor;
@@ -143,7 +144,7 @@ public class TestTableSummaryMetrics extends AMSTableTestBase {
     refresher.execute(getDefaultTableRuntime(serverTableIdentifier().getId()));
     refresher.dispose();
     TableHealthScoreExecutor healthScorer =
-        new TableHealthScoreExecutor(tableService(), 1, Integer.MAX_VALUE);
+        new TableHealthScoreExecutor(tableService(), 1, Integer.MAX_VALUE, new HealthStore());
     healthScorer.execute(getDefaultTableRuntime(serverTableIdentifier().getId()));
     healthScorer.dispose();
   }

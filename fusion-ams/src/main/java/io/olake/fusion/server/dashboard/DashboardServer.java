@@ -53,6 +53,7 @@ import io.olake.fusion.server.dashboard.controller.TelemetryController;
 import io.olake.fusion.server.dashboard.controller.TerminalController;
 import io.olake.fusion.server.dashboard.controller.VersionController;
 import io.olake.fusion.server.dashboard.response.ErrorResponse;
+import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.resource.OptimizerManager;
 import io.olake.fusion.server.table.TableManager;
 import io.olake.fusion.server.table.TableRuntimeProvider;
@@ -97,6 +98,7 @@ public class DashboardServer {
       TableManager tableManager,
       OptimizerManager optimizerManager,
       TerminalManager terminalManager,
+      HealthStore healthStore,
       FusionServiceContainer ams) {
     this.catalogController = new CatalogController(catalogManager);
     this.healthCheckController = new HealthCheckController(ams);
@@ -114,7 +116,8 @@ public class DashboardServer {
             tableDescriptor,
             serviceConfig,
             tableRuntimeProvider,
-            new TableListManager(tableRuntimeProvider, tableDescriptor));
+            new TableListManager(tableRuntimeProvider, tableDescriptor),
+            healthStore);
     this.terminalController = new TerminalController(terminalManager);
     this.versionController = new VersionController();
     OverviewManager manager = new OverviewManager(serviceConfig);

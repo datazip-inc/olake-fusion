@@ -292,7 +292,7 @@ public class DefaultTableRuntime extends AbstractTableRuntime implements TableRu
   public long getDataSize() {
     TableHealth health = getTableHealth();
     return health != null
-        ? health.getCounts().getDataSize()
+        ? health.counts().getDataSize()
         : store().getTableSummary().getTotalFileSize();
   }
 

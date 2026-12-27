@@ -23,6 +23,7 @@ package io.olake.fusion.server.health;
 import io.olake.fusion.BasicTableTestHelper;
 import io.olake.fusion.config.OptimizingConfig;
 import io.olake.fusion.io.DataTestHelpers;
+import io.olake.fusion.server.health.PartitionFileCounts.PartitionCount;
 import io.olake.fusion.server.table.TableConfigurations;
 import io.olake.fusion.table.HealthCounts;
 import io.olake.fusion.table.TableHealth;
@@ -42,7 +43,6 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,27 +85,23 @@ public class TestIncrementalHealth {
     return DataTestHelpers.writeAndCommitDataFiles(table, records);
   }
 
-  // stands in for HealthPartitionStore: the partitions as of storedAt
-  private final Map<String, int[]> stored = new HashMap<>();
+  // stands in for HealthStore: the partitions as of storedAt
+  private final Map<String, PartitionCount> stored = new HashMap<>();
   private long storedAt = -1;
 
   private TableHealth calculate(TableHealth previous) {
     table.refresh();
     long now = System.currentTimeMillis();
     PartitionRows rows =
-        new PartitionRows() {
-          @Override
-          protected Map<String, int[]> stored(long snapshotId, Collection<String> keys) {
-            if (snapshotId != storedAt) {
-              return null;
-            }
-            Map<String, int[]> found = new HashMap<>();
-            keys.stream()
-                .filter(stored::containsKey)
-                .forEach(key -> found.put(key, stored.get(key).clone()));
-            return found;
-          }
-        };
+        new PartitionRows(
+            (snapshotId, keys) -> {
+              if (snapshotId != storedAt) {
+                return null;
+              }
+              Map<String, PartitionCount> found = new HashMap<>();
+              keys.stream().filter(stored::containsKey).forEach(k -> found.put(k, stored.get(k)));
+              return found;
+            });
     TableHealth health =
         TableHealthCalculator.calculate(
             table, table.currentSnapshot(), config, now - TTL, 1, now, previous, rows);
@@ -116,13 +112,13 @@ public class TestIncrementalHealth {
         .partitions()
         .forEach(
             (key, c) -> {
-              if (c[PartitionFileCounts.DATA_FILES] > 0) {
-                stored.put(key, c.clone());
+              if (c.dataFiles() > 0) {
+                stored.put(key, c);
               } else {
                 stored.remove(key);
               }
             });
-    storedAt = health.getSnapshotId();
+    storedAt = health.snapshotId();
     return health;
   }
 
@@ -130,10 +126,8 @@ public class TestIncrementalHealth {
     Assert.assertEquals("dataFiles", expected.getDataFiles(), actual.getDataFiles());
     Assert.assertEquals("dataSize", expected.getDataSize(), actual.getDataSize());
     Assert.assertEquals("records", expected.getRecords(), actual.getRecords());
-    Assert.assertEquals("fragmentFiles", expected.getFragmentFiles(), actual.getFragmentFiles());
-    Assert.assertEquals("fragmentBytes", expected.getFragmentBytes(), actual.getFragmentBytes());
-    Assert.assertEquals(
-        "undersizedFiles", expected.getUndersizedFiles(), actual.getUndersizedFiles());
+    Assert.assertEquals("smallFiles", expected.getSmallFiles(), actual.getSmallFiles());
+    Assert.assertEquals("mediumFiles", expected.getMediumFiles(), actual.getMediumFiles());
     Assert.assertEquals(
         "equalityDeleteFiles", expected.getEqualityDeleteFiles(), actual.getEqualityDeleteFiles());
     Assert.assertEquals(
@@ -144,9 +138,14 @@ public class TestIncrementalHealth {
         actual.getPositionDeleteRecords());
     Assert.assertEquals(
         "expiredSnapshots", expected.getExpiredSnapshots(), actual.getExpiredSnapshots());
-    Assert.assertEquals("loneSmallFiles", expected.getLoneSmallFiles(), actual.getLoneSmallFiles());
     Assert.assertEquals(
-        "loneMediumFiles", expected.getLoneMediumFiles(), actual.getLoneMediumFiles());
+        "unmergeableSmallFiles",
+        expected.getUnmergeableSmallFiles(),
+        actual.getUnmergeableSmallFiles());
+    Assert.assertEquals(
+        "unmergeableMediumFiles",
+        expected.getUnmergeableMediumFiles(),
+        actual.getUnmergeableMediumFiles());
   }
 
   /** The incremental result, checked against a full scan of the same snapshot. */
@@ -154,11 +153,11 @@ public class TestIncrementalHealth {
     TableHealth incremental = calculate(previous);
     Assert.assertEquals(
         "carried forward from the last full scan",
-        previous.getLastFullScanAt(),
-        incremental.getLastFullScanAt());
+        previous.lastFullScanAt(),
+        incremental.lastFullScanAt());
     TableHealth full = calculate(null);
-    assertSameCounts(full.getCounts(), incremental.getCounts());
-    Assert.assertEquals(full.getScore(), incremental.getScore());
+    assertSameCounts(full.counts(), incremental.counts());
+    Assert.assertEquals(full.score(), incremental.score());
     return incremental;
   }
 
@@ -186,26 +185,26 @@ public class TestIncrementalHealth {
       appendDay(day * 100, 5, day);
     }
     TableHealth health = calculate(null);
-    Assert.assertEquals(5, health.getCounts().getFragmentFiles());
-    Assert.assertEquals("a lone file per partition", 0, health.getCounts().mergeableSmallFiles());
+    Assert.assertEquals(5, health.counts().getSmallFiles());
+    Assert.assertEquals("a lone file per partition", 0, health.counts().mergeableSmallFiles());
     Assert.assertEquals(
         "OK",
-        health.getChecks().stream()
-            .filter(c -> "SMALL_FILES".equals(c.getCheck()))
+        health.checks().stream()
+            .filter(c -> "SMALL_FILES".equals(c.check()))
             .findFirst()
             .get()
-            .getStatus());
+            .status());
 
     // a second file in day 2, then three in a new day 9: both of day 2's, all of day 9's
     appendDay(1000, 5, 2);
     health = incrementalMatchesFullScan(health);
-    Assert.assertEquals(2, health.getCounts().mergeableSmallFiles());
+    Assert.assertEquals(2, health.counts().mergeableSmallFiles());
     List<DataFile> day9 = appendDay(2000, 5, 9);
     day9 = new java.util.ArrayList<>(day9);
     day9.addAll(appendDay(2100, 5, 9));
     day9.addAll(appendDay(2200, 5, 9));
     health = incrementalMatchesFullScan(health);
-    Assert.assertEquals(5, health.getCounts().mergeableSmallFiles());
+    Assert.assertEquals(5, health.counts().mergeableSmallFiles());
 
     // day 9 merged into one file: it is lone, so not mergeable
     table
@@ -213,7 +212,7 @@ public class TestIncrementalHealth {
         .rewriteFiles(Set.copyOf(day9), Set.copyOf(appendFilesOnly(3000, 15, 9)))
         .commit();
     health = incrementalMatchesFullScan(health);
-    Assert.assertEquals(2, health.getCounts().mergeableSmallFiles());
+    Assert.assertEquals(2, health.counts().mergeableSmallFiles());
   }
 
   // a data file for day, written but not committed
@@ -259,13 +258,13 @@ public class TestIncrementalHealth {
   public void appendsDeletesAndRewritesMatchAFullScan() {
     List<DataFile> first = append(0, 10);
     TableHealth health = calculate(null);
-    Assert.assertEquals(1, health.getCounts().getDataFiles());
+    Assert.assertEquals(1, health.counts().getDataFiles());
 
     // appends
     List<DataFile> second = append(10, 20);
     append(30, 30);
     health = incrementalMatchesFullScan(health);
-    Assert.assertEquals(3, health.getCounts().getDataFiles());
+    Assert.assertEquals(3, health.counts().getDataFiles());
 
     // position deletes
     List<DeleteFile> deletes =
@@ -274,7 +273,7 @@ public class TestIncrementalHealth {
     deletes.forEach(delta::addDeletes);
     delta.commit();
     health = incrementalMatchesFullScan(health);
-    Assert.assertEquals(1, health.getCounts().getPositionDeleteFiles());
+    Assert.assertEquals(1, health.counts().getPositionDeleteFiles());
 
     // a rewrite that folds the deletes in
     List<Record> merged =
@@ -294,14 +293,14 @@ public class TestIncrementalHealth {
             Set.of())
         .commit();
     health = incrementalMatchesFullScan(health);
-    Assert.assertEquals(2, health.getCounts().getDataFiles());
-    Assert.assertEquals(0, health.getCounts().getPositionDeleteFiles());
+    Assert.assertEquals(2, health.counts().getDataFiles());
+    Assert.assertEquals(0, health.counts().getPositionDeleteFiles());
 
     // a delete of a whole file
     table.newDelete().deleteFile(rewritten.get(0)).commit();
     health = incrementalMatchesFullScan(health);
-    Assert.assertEquals(1, health.getCounts().getDataFiles());
-    Assert.assertEquals(30, health.getCounts().getRecords());
+    Assert.assertEquals(1, health.counts().getDataFiles());
+    Assert.assertEquals(30, health.counts().getRecords());
   }
 
   @Test
@@ -357,15 +356,32 @@ public class TestIncrementalHealth {
     TableHealth health = calculate(null);
     append(10, 10);
     long now = System.currentTimeMillis();
-    health.setLastFullScanAt(now - TableHealthCalculator.FULL_SCAN_INTERVAL_MS);
     Assert.assertNull(
         TableHealthCalculator.incrementalPath(
-            table, table.currentSnapshot(), health, fresh(), now));
+            table,
+            table.currentSnapshot(),
+            fullScanAt(health, now - TableHealthCalculator.FULL_SCAN_INTERVAL_MS),
+            fresh(),
+            now));
 
-    health.setLastFullScanAt(now - TableHealthCalculator.FULL_SCAN_INTERVAL_MS + 60_000);
     Assert.assertNotNull(
         TableHealthCalculator.incrementalPath(
-            table, table.currentSnapshot(), health, fresh(), now));
+            table,
+            table.currentSnapshot(),
+            fullScanAt(health, now - TableHealthCalculator.FULL_SCAN_INTERVAL_MS + 60_000),
+            fresh(),
+            now));
+  }
+
+  private static TableHealth fullScanAt(TableHealth health, long lastFullScanAt) {
+    return new TableHealth(
+        health.score(),
+        health.status(),
+        health.snapshotId(),
+        health.checkedAt(),
+        health.checks(),
+        health.counts(),
+        lastFullScanAt);
   }
 
   @Test
@@ -384,8 +400,8 @@ public class TestIncrementalHealth {
             table, table.currentSnapshot(), health, fresh(), System.currentTimeMillis()));
 
     TableHealth after = calculate(health);
-    assertSameCounts(calculate(null).getCounts(), after.getCounts());
-    Assert.assertEquals(2, after.getCounts().getDataFiles());
+    assertSameCounts(calculate(null).counts(), after.counts());
+    Assert.assertEquals(2, after.counts().getDataFiles());
   }
 
   private HealthCounts fresh() {

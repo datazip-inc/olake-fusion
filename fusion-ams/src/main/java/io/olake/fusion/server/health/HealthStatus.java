@@ -40,7 +40,7 @@ public final class HealthStatus {
 
   /** A table's status from its stored health; NOT_DETERMINED when not checked yet. */
   public static String of(TableHealth health) {
-    return health == null ? NOT_DETERMINED : health.getStatus();
+    return health == null ? NOT_DETERMINED : health.status();
   }
 
   /** Table status from its score, and whether any check is Critical. */

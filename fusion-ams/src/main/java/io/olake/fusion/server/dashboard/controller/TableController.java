@@ -41,8 +41,8 @@ import io.olake.fusion.server.dashboard.response.PageResult;
 import io.olake.fusion.server.dashboard.utils.AmsUtil;
 import io.olake.fusion.server.dashboard.utils.CommonUtil;
 import io.olake.fusion.server.dashboard.utils.HealthInfoUtil;
-import io.olake.fusion.server.health.HealthHistoryStore;
 import io.olake.fusion.server.health.HealthStatus;
+import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.optimizing.OptimizingStatus;
 import io.olake.fusion.server.persistence.TableRuntimeMeta;
 import io.olake.fusion.server.process.TableProcessMeta;
@@ -71,6 +71,7 @@ import org.apache.iceberg.SnapshotRef;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -81,6 +82,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /** The controller that handles table requests. */
@@ -98,6 +100,7 @@ public class TableController {
   private final Configurations serviceConfig;
   private final TableRuntimeProvider tableRuntimeProvider;
   private final TableListManager tableListManager;
+  private final HealthStore healthStore;
 
   public TableController(
       CatalogManager catalogManager,
@@ -105,13 +108,15 @@ public class TableController {
       ServerTableDescriptor tableDescriptor,
       Configurations serviceConfig,
       TableRuntimeProvider tableRuntimeProvider,
-      TableListManager tableListManager) {
+      TableListManager tableListManager,
+      HealthStore healthStore) {
     this.catalogManager = catalogManager;
     this.tableManager = tableManager;
     this.tableDescriptor = tableDescriptor;
     this.serviceConfig = serviceConfig;
     this.tableRuntimeProvider = tableRuntimeProvider;
     this.tableListManager = tableListManager;
+    this.healthStore = healthStore;
   }
 
   /**
@@ -154,7 +159,7 @@ public class TableController {
         if (summary != null) {
           serverTableMeta.setHealth(HealthInfoUtil.toInfo(summary.getHealth()));
           if (summary.getHealth() != null) {
-            tableSummary.setHealthScore(summary.getHealth().getScore());
+            tableSummary.setHealthScore(summary.getHealth().score());
           }
         }
       }
@@ -262,13 +267,12 @@ public class TableController {
     DefaultTableRuntime runtime = tableRuntime(ctx);
     long tableId = runtime.getTableIdentifier().getId();
     long from = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days);
-    HealthHistoryStore store = HealthHistoryStore.getInstance();
     ctx.json(
         OkResponse.of(
             HealthInfoUtil.toHistory(
-                store.rowsSince(tableId, from),
-                store.runsBySnapshot(tableId, from),
-                store.failedRunsSince(tableId, from),
+                healthStore.rowsSince(tableId, from),
+                healthStore.runsBySnapshot(tableId, from),
+                healthStore.failedRunsSince(tableId, from),
                 runtime.isOlakeCreated())));
   }
 
@@ -437,12 +441,8 @@ public class TableController {
     Integer page = ctx.queryParamAsClass("page", Integer.class).getOrDefault(1);
     Integer pageSize = ctx.queryParamAsClass("pageSize", Integer.class).getOrDefault(20);
     // optional sort=fileSize with order=asc|desc (default desc); left out keeps today's order
-    String sort = StringUtils.trimToNull(ctx.queryParam("sort"));
-    Preconditions.checkArgument(
-        sort == null || "fileSize".equals(sort), "sort must be fileSize: %s", sort);
-    String order = StringUtils.defaultIfBlank(ctx.queryParam("order"), "desc");
-    Preconditions.checkArgument(
-        "asc".equals(order) || "desc".equals(order), "order must be asc or desc: %s", order);
+    String sort = oneOf(ctx, "sort", null, "fileSize");
+    String order = oneOf(ctx, "order", "desc", "asc", "desc");
 
     List<PartitionFileBaseInfo> partitionFileBaseInfos =
         tableDescriptor.getTableFile(
@@ -504,19 +504,9 @@ public class TableController {
         healthStatuses,
         statuses);
     Boolean optimizing = ctx.queryParamAsClass("optimizing", Boolean.class).getOrDefault(null);
-    String source = StringUtils.trimToNull(ctx.queryParam("source"));
-    Preconditions.checkArgument(
-        source == null || "olake".equals(source) || "external".equals(source),
-        "source must be olake or external: %s",
-        source);
-    String sort = StringUtils.defaultIfBlank(ctx.queryParam("sort"), "healthScore");
-    Preconditions.checkArgument(
-        "healthScore".equals(sort) || "dataSize".equals(sort),
-        "sort must be healthScore or dataSize: %s",
-        sort);
-    String order = StringUtils.defaultIfBlank(ctx.queryParam("order"), "asc");
-    Preconditions.checkArgument(
-        "asc".equals(order) || "desc".equals(order), "order must be asc or desc: %s", order);
+    String source = oneOf(ctx, "source", null, "olake", "external");
+    String sort = oneOf(ctx, "sort", "healthScore", "healthScore", "dataSize");
+    String order = oneOf(ctx, "order", "asc", "asc", "desc");
     Set<String> include = CommonUtil.commaList(ctx.queryParam("include"));
     Preconditions.checkArgument(
         include.stream().allMatch("problems"::equals), "include must be problems: %s", include);
@@ -547,7 +537,7 @@ public class TableController {
   /**
    * An optional whole-number query parameter; null when it is absent. Read here rather than with
    * Javalin's typed parameters, so a value that is not a number gets a 400 in the API's error
-   * format.
+   * format: Javalin answers its own validation errors with HTTP 400 and a body of its own.
    */
   private static Integer intParam(Context ctx, String name) {
     String value = StringUtils.trimToNull(ctx.queryParam(name));
@@ -559,6 +549,24 @@ public class TableController {
     } catch (NumberFormatException e) {
       throw new IllegalArgumentException(name + " must be a whole number: " + value);
     }
+  }
+
+  /**
+   * An optional query parameter that must be one of {@code allowed}; {@code dflt} when it is absent
+   * or blank. Any other value is a 400.
+   */
+  private static String oneOf(Context ctx, String name, String dflt, String... allowed) {
+    String value = StringUtils.trimToNull(ctx.queryParam(name));
+    if (value == null) {
+      return dflt;
+    }
+    Preconditions.checkArgument(
+        Arrays.asList(allowed).contains(value),
+        "%s must be %s: %s",
+        name,
+        String.join(" or ", allowed),
+        value);
+    return value;
   }
 
   /**
@@ -578,24 +586,37 @@ public class TableController {
         "catalog.database can not be empty in any element");
 
     ServerCatalog serverCatalog = catalogManager.getServerCatalog(catalog);
+    Function<TableFormat, String> formatToType =
+        format -> {
+          if (TableFormat.ICEBERG.equals(format)) {
+            return TableMeta.TableType.ICEBERG.toString();
+          } else {
+            return String.valueOf(format);
+          }
+        };
+
     List<TableMeta> tables =
         serverCatalog.listTables(db).stream()
             .map(
                 idWithFormat ->
                     new TableMeta(
                         idWithFormat.getIdentifier().getTableName(),
-                        TableFormat.ICEBERG.equals(idWithFormat.getTableFormat())
-                            ? TableMeta.TableType.ICEBERG.toString()
-                            : String.valueOf(idWithFormat.getTableFormat())))
+                        formatToType.apply(idWithFormat.getTableFormat())))
             // Sort by table format and table name
             .sorted(
-                (table1, table2) ->
-                    Objects.equals(table1.getType(), table2.getType())
-                        ? table1.getName().compareTo(table2.getName())
-                        : table1.getType().compareTo(table2.getType()))
-            .filter(t -> StringUtils.isBlank(keywords) || t.getName().contains(keywords))
+                (table1, table2) -> {
+                  if (Objects.equals(table1.getType(), table2.getType())) {
+                    return table1.getName().compareTo(table2.getName());
+                  } else {
+                    return table1.getType().compareTo(table2.getType());
+                  }
+                })
             .collect(Collectors.toList());
-    ctx.json(OkResponse.of(tables));
+    ctx.json(
+        OkResponse.of(
+            tables.stream()
+                .filter(t -> StringUtils.isBlank(keywords) || t.getName().contains(keywords))
+                .collect(Collectors.toList())));
   }
 
   /**

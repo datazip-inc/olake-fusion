@@ -95,8 +95,8 @@ public class TableHealthCalculator {
     long lastFullScanAt = now;
     List<Snapshot> newSnapshots = incrementalPath(table, snapshot, previous, fresh, now);
     if (newSnapshots != null) {
-      counts = addOn(previous.getCounts().copy(), table, previous, newSnapshots, partitions);
-      lastFullScanAt = previous.getLastFullScanAt();
+      counts = addOn(previous.counts().copy(), table, previous, newSnapshots, partitions);
+      lastFullScanAt = previous.lastFullScanAt();
     }
     boolean incremental = counts != null;
     if (!incremental) {
@@ -106,16 +106,13 @@ public class TableHealthCalculator {
     }
     counts.setExpiredSnapshots(countExpiredSnapshots(table, mustOlderThan, minCount));
 
-    TableHealth health = score(counts);
-    health.setSnapshotId(snapshot.snapshotId());
-    health.setCheckedAt(now);
-    health.setLastFullScanAt(lastFullScanAt);
+    TableHealth health = score(counts, snapshot.snapshotId(), now, lastFullScanAt);
     LOG.debug(
         "Checked health of {} at snapshot {} ({}): score {}",
         table.name(),
         snapshot.snapshotId(),
         incremental ? "incremental" : "full scan",
-        health.getScore());
+        health.score());
     return health;
   }
 
@@ -138,13 +135,13 @@ public class TableHealthCalculator {
   static List<Snapshot> incrementalPath(
       Table table, Snapshot snapshot, TableHealth previous, HealthCounts fresh, long now) {
     if (previous == null
-        || !previous.getCounts().sameSizes(fresh)
-        || now - previous.getLastFullScanAt() >= FULL_SCAN_INTERVAL_MS) {
+        || !previous.counts().sameSizes(fresh)
+        || now - previous.lastFullScanAt() >= FULL_SCAN_INTERVAL_MS) {
       return null;
     }
     List<Snapshot> newSnapshots = new ArrayList<>();
     Snapshot current = snapshot;
-    while (current.snapshotId() != previous.getSnapshotId()) {
+    while (current.snapshotId() != previous.snapshotId()) {
       newSnapshots.add(current);
       if (newSnapshots.size() > MAX_INCREMENTAL_SNAPSHOTS || current.parentId() == null) {
         return null;
@@ -185,7 +182,7 @@ public class TableHealthCalculator {
       s.removedDeleteFiles(table.io()).forEach(file -> counts.add(file, -1));
     }
     if (counts.anyNegative()
-        || !partitions.addOn(change, previous.getSnapshotId(), counts)
+        || !partitions.addOn(change, previous.snapshotId(), counts)
         || counts.anyNegative()) {
       LOG.warn(
           "Incremental health counts of {} cannot be added on; scanning in full", table.name());
@@ -269,22 +266,29 @@ public class TableHealthCalculator {
     }
   }
 
+  // the checks and score of these counts alone, as tests use it
   static TableHealth score(HealthCounts counts) {
+    return score(counts, 0, 0, 0);
+  }
+
+  static TableHealth score(
+      HealthCounts counts, long snapshotId, long checkedAt, long lastFullScanAt) {
     List<HealthCheckResult> checks =
         Arrays.stream(HealthCheckType.values())
             .map(check -> check.evaluate(counts))
             .collect(Collectors.toList());
 
-    double addedLatency = checks.stream().mapToDouble(HealthCheckResult::getAddedLatency).sum();
+    double addedLatency = checks.stream().mapToDouble(HealthCheckResult::addedLatency).sum();
     int score = (int) Math.round(100 / (1 + addedLatency));
-    boolean anyCritical =
-        checks.stream().anyMatch(c -> HealthStatus.CRITICAL.equals(c.getStatus()));
+    boolean anyCritical = checks.stream().anyMatch(c -> HealthStatus.CRITICAL.equals(c.status()));
 
-    TableHealth health = new TableHealth();
-    health.setScore(score);
-    health.setStatus(HealthStatus.ofScore(score, anyCritical));
-    health.setChecks(checks);
-    health.setCounts(counts);
-    return health;
+    return new TableHealth(
+        score,
+        HealthStatus.ofScore(score, anyCritical),
+        snapshotId,
+        checkedAt,
+        checks,
+        counts,
+        lastFullScanAt);
   }
 }

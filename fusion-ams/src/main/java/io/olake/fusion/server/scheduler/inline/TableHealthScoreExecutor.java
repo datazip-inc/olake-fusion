@@ -23,10 +23,8 @@ package io.olake.fusion.server.scheduler.inline;
 import io.olake.fusion.FusionTable;
 import io.olake.fusion.TableFormat;
 import io.olake.fusion.TableRuntime;
-import io.olake.fusion.server.health.HealthHistoryStore;
-import io.olake.fusion.server.health.HealthPartitionStore;
+import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.health.PartitionRows;
-import io.olake.fusion.server.health.RunHealthStore;
 import io.olake.fusion.server.health.TableHealthCalculator;
 import io.olake.fusion.server.optimizing.maintainer.TableMaintainerFactory;
 import io.olake.fusion.server.scheduler.PeriodicTableScheduler;
@@ -57,9 +55,9 @@ import java.util.concurrent.locks.ReentrantLock;
  * once a day with a full scan of every manifest. Otherwise it only moves the stored health's
  * checkedAt.
  *
- * <p>A table is checked once at a time. Checks come from the schedule, and are asked for after a
- * run and by a refresh; a scheduled check is skipped while another runs, an asked-for one waits for
- * it.
+ * <p>A table is checked once at a time. Checks come from the schedule, and are asked for on demand
+ * after a run and by a refresh; a scheduled check is skipped while another runs, an on-demand one
+ * waits for it.
  *
  * <p>A table without a stored health gets a full scan on its first check. First checks after a
  * start are spread over {@link #START_SPREAD_MS}; a table added later is not held back by that.
@@ -73,14 +71,18 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   static final long START_SPREAD_MS = TimeUnit.MINUTES.toMillis(5);
 
   private final long interval;
+  private final HealthStore store;
   // table id → the check running for it, so a table is checked once at a time
   private final Map<Long, ReentrantLock> locks = new ConcurrentHashMap<>();
-  // table id → the asked-for check of it not started yet, so asking twice costs one check
-  private final Map<Long, CompletableFuture<TableHealth>> askedChecks = new ConcurrentHashMap<>();
+  // table id → the on-demand check of it not started yet, so asking twice costs one check
+  private final Map<Long, CompletableFuture<TableHealth>> onDemandChecks =
+      new ConcurrentHashMap<>();
 
-  public TableHealthScoreExecutor(TableService tableService, int poolSize, long interval) {
+  public TableHealthScoreExecutor(
+      TableService tableService, int poolSize, long interval, HealthStore store) {
     super(tableService, poolSize);
     this.interval = interval;
+    this.store = store;
   }
 
   // ---- schedule ----
@@ -135,27 +137,27 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
   /**
    * Asks for a check now (after a run, or by a refresh), whatever the snapshot, on this executor's
-   * threads. It waits for a check of the table that is running; when one asked for has not started
-   * yet, that one is returned. One that has started may have read the table before this call.
+   * threads. It waits for a check of the table that is running; when an on-demand one has not
+   * started yet, that one is returned. One that has started may have read the table before this
+   * call.
    *
    * @return the stored health; null when the table has no snapshot yet
    */
   public CompletableFuture<TableHealth> checkAsync(DefaultTableRuntime runtime) {
-    CompletableFuture<TableHealth> mine = new CompletableFuture<>();
-    CompletableFuture<TableHealth> pending =
-        askedChecks.compute(
-            runtime.getTableIdentifier().getId(),
-            (id, running) -> running != null ? running : mine);
-    if (pending == mine) {
-      try {
-        submit(() -> runAsked(runtime, mine));
-      } catch (RejectedExecutionException e) {
-        // shutting down: later callers must not wait for a check that never runs
-        askedChecks.remove(runtime.getTableIdentifier().getId(), mine);
-        mine.completeExceptionally(e);
-      }
+    CompletableFuture<TableHealth> created = new CompletableFuture<>();
+    CompletableFuture<TableHealth> existing =
+        onDemandChecks.putIfAbsent(runtime.getTableIdentifier().getId(), created);
+    if (existing != null) {
+      return existing;
     }
-    return pending;
+    try {
+      submit(() -> runOnDemand(runtime, created));
+    } catch (RejectedExecutionException e) {
+      // shutting down: later callers must not wait for a check that never runs
+      onDemandChecks.remove(runtime.getTableIdentifier().getId(), created);
+      created.completeExceptionally(e);
+    }
+    return created;
   }
 
   @Override
@@ -170,7 +172,7 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     ReentrantLock lock = lockOf(tableRuntime);
     lock.lock();
     try {
-      HealthPartitionStore.getInstance().delete(tableId);
+      store.delete(tableId);
     } catch (Exception e) {
       logger.warn("Failed to delete health partitions of table {}", tableId, e);
     } finally {
@@ -184,14 +186,14 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   /**
    * Checks one table and stores the result.
    *
-   * @param asked asked for (after a run, or by a refresh): reload the table's settings, and work
+   * @param onDemand asked for after a run or by a refresh: reload the table's settings, and work
    *     the health out whatever the snapshot
    * @return the stored health, or null when the table has no snapshot yet
    */
-  public TableHealth check(DefaultTableRuntime runtime, boolean asked) {
+  public TableHealth check(DefaultTableRuntime runtime, boolean onDemand) {
     // 1. the table as it is now: loaded fresh, so a snapshot committed since its refresh counts
     FusionTable table = loadTable(runtime);
-    if (asked) {
+    if (onDemand) {
       // a settings change saved just before (optimizing on or off, crons, target size, snapshot
       // expiry) shows at once, as the refresh of every table would show it within a minute. A
       // catalog with caching on (Iceberg's default) can return old metadata: read the current one
@@ -210,7 +212,8 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
     // 2. nothing changed: the last health holds, confirmed now
     TableHealth last = runtime.getTableHealth();
-    if (!asked && unchanged(runtime, table.table(), snapshot, last, mustOlderThan, minCount, now)) {
+    if (!onDemand
+        && lastHealthHolds(runtime, table.table(), snapshot, last, mustOlderThan, minCount, now)) {
       TableHealth confirmed = last.withCheckedAt(now);
       runtime.setTableHealth(confirmed);
       return confirmed;
@@ -218,7 +221,6 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
     // 3. work the health out
     long tableId = runtime.getTableIdentifier().getId();
-    HealthPartitionStore store = HealthPartitionStore.getInstance();
     PartitionRows partitions = store.rowsOf(tableId);
     bestEffort("update pending input", runtime, () -> updatePendingInput(runtime, table, snapshot));
     TableHealth health =
@@ -235,15 +237,12 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     // 4. store it: the partition counts with a history row first, in one transaction (a failure
     // leaves them and the last health as they were), then the table summary, and health-after of
     // the runs waiting for it
-    store.save(tableId, partitions, HealthHistoryStore.row(tableId, snapshot, health));
+    store.save(tableId, partitions, snapshot, health);
     runtime.setTableHealth(health);
-    // a scheduled check too when there is a new snapshot: the check asked for after a run can be
+    // a scheduled check too when there is a new snapshot: the on-demand check after a run can be
     // lost, e.g. in a restart
-    if (asked || last == null || last.getSnapshotId() != health.getSnapshotId()) {
-      bestEffort(
-          "record health after runs",
-          runtime,
-          () -> RunHealthStore.getInstance().recordAfter(tableId, health));
+    if (onDemand || last == null || last.snapshotId() != health.snapshotId()) {
+      bestEffort("record health after runs", runtime, () -> store.recordAfter(tableId, health));
     }
     return health;
   }
@@ -252,7 +251,7 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
    * True when the last health still holds: the same snapshot and size settings, the daily full scan
    * not due, and the same count of snapshots past the keep time (which moves with time alone).
    */
-  private static boolean unchanged(
+  private static boolean lastHealthHolds(
       DefaultTableRuntime runtime,
       Table table,
       Snapshot snapshot,
@@ -261,11 +260,10 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
       int minCount,
       long now) {
     return last != null
-        && last.getSnapshotId() == snapshot.snapshotId()
-        && last.getCounts()
-            .sameSizes(TableHealthCalculator.emptyCounts(runtime.getOptimizingConfig()))
-        && now - last.getLastFullScanAt() < TableHealthCalculator.FULL_SCAN_INTERVAL_MS
-        && last.getCounts().getExpiredSnapshots()
+        && last.snapshotId() == snapshot.snapshotId()
+        && last.counts().sameSizes(TableHealthCalculator.emptyCounts(runtime.getOptimizingConfig()))
+        && now - last.lastFullScanAt() < TableHealthCalculator.FULL_SCAN_INTERVAL_MS
+        && last.counts().getExpiredSnapshots()
             == TableHealthCalculator.countExpiredSnapshots(table, mustOlderThan, minCount);
   }
 
@@ -283,11 +281,11 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
   // ---- helpers ----
 
-  private void runAsked(DefaultTableRuntime runtime, CompletableFuture<TableHealth> future) {
+  private void runOnDemand(DefaultTableRuntime runtime, CompletableFuture<TableHealth> future) {
     ReentrantLock lock = lockOf(runtime);
     lock.lock();
     // started: whoever asks from here on gets a new check
-    askedChecks.remove(runtime.getTableIdentifier().getId(), future);
+    onDemandChecks.remove(runtime.getTableIdentifier().getId(), future);
     try {
       future.complete(check(runtime, true));
     } catch (Throwable t) {

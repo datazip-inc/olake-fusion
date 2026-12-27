@@ -58,8 +58,8 @@ public class TestHealthScore {
           1);
     }
     // one partition: the only small or medium file in it is lone, so not mergeable
-    counts.setLoneFiles(
-        counts.getFragmentFiles() == 1 ? 1 : 0, counts.getUndersizedFiles() == 1 ? 1 : 0);
+    counts.setUnmergeableFiles(
+        counts.getSmallFiles() == 1 ? 1 : 0, counts.getMediumFiles() == 1 ? 1 : 0);
   }
 
   private static void equalityDeletes(HealthCounts counts, int files, long records) {
@@ -91,8 +91,8 @@ public class TestHealthScore {
   }
 
   private static HealthCheckResult check(TableHealth health, HealthCheckType type) {
-    return health.getChecks().stream()
-        .filter(c -> type.name().equals(c.getCheck()))
+    return health.checks().stream()
+        .filter(c -> type.name().equals(c.check()))
         .findFirst()
         .orElseThrow(AssertionError::new);
   }
@@ -106,20 +106,20 @@ public class TestHealthScore {
     HealthCounts counts = counts();
     dataFiles(counts, 10, TARGET, 1_000_000);
     TableHealth health = TableHealthCalculator.score(counts);
-    Assert.assertEquals(100, health.getScore());
-    Assert.assertEquals(HealthStatus.HEALTHY, health.getStatus());
-    Assert.assertEquals(5, health.getChecks().size());
-    for (HealthCheckResult check : health.getChecks()) {
-      Assert.assertEquals(check.getCheck(), HealthStatus.OK, check.getStatus());
-      Assert.assertEquals(check.getCheck(), 0, check.getAddedLatency(), 0);
+    Assert.assertEquals(100, health.score());
+    Assert.assertEquals(HealthStatus.HEALTHY, health.status());
+    Assert.assertEquals(5, health.checks().size());
+    for (HealthCheckResult check : health.checks()) {
+      Assert.assertEquals(check.check(), HealthStatus.OK, check.status());
+      Assert.assertEquals(check.check(), 0, check.addedLatency(), 0);
     }
   }
 
   @Test
   public void anEmptyTableScores100() {
     TableHealth health = TableHealthCalculator.score(counts());
-    Assert.assertEquals(100, health.getScore());
-    Assert.assertEquals(HealthStatus.HEALTHY, health.getStatus());
+    Assert.assertEquals(100, health.score());
+    Assert.assertEquals(HealthStatus.HEALTHY, health.status());
   }
 
   @Test
@@ -129,11 +129,11 @@ public class TestHealthScore {
     dataFiles(counts, 100, MB, 1000);
     TableHealth health = TableHealthCalculator.score(counts);
     HealthCheckResult smallFiles = check(health, HealthCheckType.SMALL_FILES);
-    Assert.assertEquals(1.0, smallFiles.getValue(), 1e-9);
-    Assert.assertEquals(HealthStatus.CRITICAL, smallFiles.getStatus());
-    Assert.assertEquals(0.038 * 100, smallFiles.getAddedLatency(), 1e-9);
-    Assert.assertEquals(Math.round(100 / (1 + smallFiles.getAddedLatency())), health.getScore());
-    Assert.assertEquals(HealthStatus.CRITICAL, health.getStatus());
+    Assert.assertEquals(1.0, smallFiles.value(), 1e-9);
+    Assert.assertEquals(HealthStatus.CRITICAL, smallFiles.status());
+    Assert.assertEquals(0.038 * 100, smallFiles.addedLatency(), 1e-9);
+    Assert.assertEquals(Math.round(100 / (1 + smallFiles.addedLatency())), health.score());
+    Assert.assertEquals(HealthStatus.CRITICAL, health.status());
   }
 
   @Test
@@ -143,8 +143,7 @@ public class TestHealthScore {
     dataFiles(counts, 23, 8 * MB, 1000);
     dataFiles(counts, 77, TARGET, 1000);
     TableHealth health = TableHealthCalculator.score(counts);
-    Assert.assertEquals(
-        HealthStatus.WARNING, check(health, HealthCheckType.SMALL_FILES).getStatus());
+    Assert.assertEquals(HealthStatus.WARNING, check(health, HealthCheckType.SMALL_FILES).status());
     Assert.assertEquals(
         "23% of data files are small files that can be merged (23 of 100 files; 23 files at 16 MB"
             + " or less in all); warning limit is 20%."
@@ -160,9 +159,9 @@ public class TestHealthScore {
     TableHealth health = TableHealthCalculator.score(counts);
     HealthCheckResult mediumFiles = check(health, HealthCheckType.MEDIUM_FILES);
     // 37 files of 64 MB in one partition: all can be merged
-    Assert.assertEquals(0.37, mediumFiles.getValue(), 1e-9);
-    Assert.assertEquals(HealthStatus.OK, mediumFiles.getStatus());
-    Assert.assertNull(mediumFiles.getWarningLimit());
+    Assert.assertEquals(0.37, mediumFiles.value(), 1e-9);
+    Assert.assertEquals(HealthStatus.OK, mediumFiles.status());
+    Assert.assertNull(mediumFiles.warningLimit());
     Assert.assertEquals(
         "37% of data files are medium files that can be merged; under the 50% critical limit.",
         reason(health, HealthCheckType.MEDIUM_FILES));
@@ -173,7 +172,7 @@ public class TestHealthScore {
     dataFiles(more, 10, TARGET, 1000);
     Assert.assertEquals(
         HealthStatus.CRITICAL,
-        check(TableHealthCalculator.score(more), HealthCheckType.MEDIUM_FILES).getStatus());
+        check(TableHealthCalculator.score(more), HealthCheckType.MEDIUM_FILES).status());
   }
 
   @Test
@@ -183,11 +182,10 @@ public class TestHealthScore {
     dataFiles(counts, 1, FRAGMENT + 1, 1);
     dataFiles(counts, 1, MIN_TARGET, 1);
     dataFiles(counts, 1, MIN_TARGET + 1, 1);
-    Assert.assertEquals("at fragment size or less", 1, counts.getFragmentFiles());
+    Assert.assertEquals("at fragment size or less", 1, counts.getSmallFiles());
     Assert.assertEquals(
-        "above fragment size, up to the minimum target", 2, counts.getUndersizedFiles());
+        "above fragment size, up to the minimum target", 2, counts.getMediumFiles());
     Assert.assertEquals(4, counts.getDataFiles());
-    Assert.assertEquals(FRAGMENT, counts.getFragmentBytes());
   }
 
   @Test
@@ -198,9 +196,9 @@ public class TestHealthScore {
     equalityDeletes(counts, 1, 50);
     TableHealth health = TableHealthCalculator.score(counts);
     HealthCheckResult eq = check(health, HealthCheckType.EQUALITY_DELETES);
-    Assert.assertEquals(0.05, eq.getValue(), 1e-9);
-    Assert.assertEquals(HealthStatus.CRITICAL, eq.getStatus());
-    Assert.assertEquals(0.2 + 7.5 * 0.05 + 115 * 0.05 * 0.05, eq.getAddedLatency(), 1e-9);
+    Assert.assertEquals(0.05, eq.value(), 1e-9);
+    Assert.assertEquals(HealthStatus.CRITICAL, eq.status());
+    Assert.assertEquals(0.2 + 7.5 * 0.05 + 115 * 0.05 * 0.05, eq.addedLatency(), 1e-9);
   }
 
   @Test
@@ -212,7 +210,7 @@ public class TestHealthScore {
     equalityDeletes(counts, 8, 1);
     HealthCheckResult eq =
         check(TableHealthCalculator.score(counts), HealthCheckType.EQUALITY_DELETES);
-    Assert.assertEquals(HealthStatus.OK, eq.getStatus());
+    Assert.assertEquals(HealthStatus.OK, eq.status());
   }
 
   @Test
@@ -223,9 +221,9 @@ public class TestHealthScore {
     positionDeletes(counts, 2, 25);
     HealthCheckResult pos =
         check(TableHealthCalculator.score(counts), HealthCheckType.POSITION_DELETES);
-    Assert.assertEquals(0.05, pos.getValue(), 1e-9);
-    Assert.assertEquals(HealthStatus.WARNING, pos.getStatus());
-    Assert.assertEquals(0.6 * 0.05, pos.getAddedLatency(), 1e-9);
+    Assert.assertEquals(0.05, pos.value(), 1e-9);
+    Assert.assertEquals(HealthStatus.WARNING, pos.status());
+    Assert.assertEquals(0.6 * 0.05, pos.addedLatency(), 1e-9);
   }
 
   @Test
@@ -251,7 +249,7 @@ public class TestHealthScore {
     positionDeletes(counts, 1, 50);
     Assert.assertEquals(
         1.0,
-        check(TableHealthCalculator.score(counts), HealthCheckType.POSITION_DELETES).getValue(),
+        check(TableHealthCalculator.score(counts), HealthCheckType.POSITION_DELETES).value(),
         0);
   }
 
@@ -267,9 +265,9 @@ public class TestHealthScore {
       counts.setExpiredSnapshots((long) c[0]);
       HealthCheckResult check =
           check(TableHealthCalculator.score(counts), HealthCheckType.SNAPSHOT_BUILDUP);
-      Assert.assertEquals((long) c[0] + " snapshots", c[1], check.getAddedLatency(), 1e-9);
+      Assert.assertEquals((long) c[0] + " snapshots", c[1], check.addedLatency(), 1e-9);
       Assert.assertEquals(
-          (long) c[0] + " snapshots", (int) c[2], HealthStatus.rank(check.getStatus()));
+          (long) c[0] + " snapshots", (int) c[2], HealthStatus.rank(check.status()));
     }
   }
 
@@ -282,9 +280,8 @@ public class TestHealthScore {
     positionDeletes(counts, 1, 500);
     counts.setExpiredSnapshots(1500);
     TableHealth health = TableHealthCalculator.score(counts);
-    double added =
-        health.getChecks().stream().mapToDouble(HealthCheckResult::getAddedLatency).sum();
-    Assert.assertEquals(Math.round(100 / (1 + added)), health.getScore());
+    double added = health.checks().stream().mapToDouble(HealthCheckResult::addedLatency).sum();
+    Assert.assertEquals(Math.round(100 / (1 + added)), health.score());
   }
 
   @Test
@@ -294,10 +291,10 @@ public class TestHealthScore {
     dataFiles(counts, 1, TARGET, 1000);
     counts.setExpiredSnapshots(4500);
     TableHealth health = TableHealthCalculator.score(counts);
-    Assert.assertTrue(health.getScore() >= 80);
+    Assert.assertTrue(health.score() >= 80);
     Assert.assertEquals(
-        HealthStatus.CRITICAL, check(health, HealthCheckType.SNAPSHOT_BUILDUP).getStatus());
-    Assert.assertEquals(HealthStatus.WARNING, health.getStatus());
+        HealthStatus.CRITICAL, check(health, HealthCheckType.SNAPSHOT_BUILDUP).status());
+    Assert.assertEquals(HealthStatus.WARNING, health.status());
   }
 
   @Test
@@ -360,7 +357,7 @@ public class TestHealthScore {
     equalityDeletes(belowLimits, 1, 9);
     positionDeletes(belowLimits, 1, 19);
     TableHealth spread = TableHealthCalculator.score(belowLimits);
-    Assert.assertTrue(spread.getChecks().stream().allMatch(c -> "OK".equals(c.getStatus())));
+    Assert.assertTrue(spread.checks().stream().allMatch(c -> "OK".equals(c.status())));
     Assert.assertEquals(
         "Score 78 is between 50 and 79. Equality deletes add the most query time; no single check"
             + " is past its limit.",
@@ -419,7 +416,7 @@ public class TestHealthScore {
             .build(),
         -1);
     Assert.assertEquals(2, counts.getDataFiles());
-    Assert.assertEquals(2, counts.getFragmentFiles());
+    Assert.assertEquals(2, counts.getSmallFiles());
     Assert.assertEquals(20, counts.getRecords());
     Assert.assertEquals("the copy is independent", 3, copy.getDataFiles());
     Assert.assertFalse(counts.anyNegative());
@@ -454,19 +451,16 @@ public class TestHealthScore {
   public void withCheckedAtOnlyMovesCheckedAt() {
     HealthCounts counts = counts();
     dataFiles(counts, 2, TARGET, 10);
-    TableHealth health = TableHealthCalculator.score(counts);
-    health.setSnapshotId(42L);
-    health.setCheckedAt(1000L);
-    health.setLastFullScanAt(500L);
+    TableHealth health = TableHealthCalculator.score(counts, 42L, 1000L, 500L);
 
     TableHealth confirmed = health.withCheckedAt(2000L);
-    Assert.assertEquals(2000L, confirmed.getCheckedAt());
-    Assert.assertEquals(1000L, health.getCheckedAt());
-    Assert.assertEquals(health.getScore(), confirmed.getScore());
-    Assert.assertEquals(health.getStatus(), confirmed.getStatus());
-    Assert.assertEquals(42L, confirmed.getSnapshotId());
-    Assert.assertEquals(500L, confirmed.getLastFullScanAt());
-    Assert.assertSame(health.getChecks(), confirmed.getChecks());
-    Assert.assertSame(health.getCounts(), confirmed.getCounts());
+    Assert.assertEquals(2000L, confirmed.checkedAt());
+    Assert.assertEquals(1000L, health.checkedAt());
+    Assert.assertEquals(health.score(), confirmed.score());
+    Assert.assertEquals(health.status(), confirmed.status());
+    Assert.assertEquals(42L, confirmed.snapshotId());
+    Assert.assertEquals(500L, confirmed.lastFullScanAt());
+    Assert.assertSame(health.checks(), confirmed.checks());
+    Assert.assertSame(health.counts(), confirmed.counts());
   }
 }

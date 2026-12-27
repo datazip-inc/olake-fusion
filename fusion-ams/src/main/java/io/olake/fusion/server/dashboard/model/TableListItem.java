@@ -30,43 +30,45 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** One row of the tables list (GET /api/ams/v1/tables). */
-public class TableListItem {
-  private String catalog;
-  private String db;
-  private String table;
-  // null when the table has not been checked yet
-  private Integer healthScore;
-  private String healthStatus;
-  private long dataSize;
-  private boolean olakeCreated;
-  private boolean optimizingEnabled;
-  // snapshot expiry on: snapshot-expire.enabled, or a snapshot-expire.trigger.cron when not set
-  private boolean cleanupEnabled;
-  // job (minor, major, full, expiry) -> its latest run, or null
-  private Map<String, LastRun> lastRuns;
-  // only with include=problems: the checks at Warning or Critical, worst first
-  @JsonInclude(JsonInclude.Include.NON_NULL)
-  private List<Problem> problems;
-
-  public TableListItem() {}
+/**
+ * One row of the tables list (GET /api/ams/v1/tables).
+ *
+ * @param healthScore null when the table has not been checked yet
+ * @param cleanupEnabled snapshot expiry on: snapshot-expire.enabled, or a
+ *     snapshot-expire.trigger.cron when not set
+ * @param lastRuns job (minor, major, full, expiry) -> its latest run, or null
+ * @param problems only with include=problems: the checks at Warning or Critical, worst first
+ */
+public record TableListItem(
+    String catalog,
+    String db,
+    String table,
+    Integer healthScore,
+    String healthStatus,
+    long dataSize,
+    boolean olakeCreated,
+    boolean optimizingEnabled,
+    boolean cleanupEnabled,
+    Map<String, LastRun> lastRuns,
+    @JsonInclude(JsonInclude.Include.NON_NULL) List<Problem> problems) {
 
   /** The row of one table, from its runtime and stored summary. */
-  public TableListItem(
+  public static TableListItem of(
       DefaultTableRuntime runtime, Map<String, LastRun> lastRuns, List<Problem> problems) {
     ServerTableIdentifier id = runtime.getTableIdentifier();
     TableSummary summary = runtime.store().getTableSummary();
-    this.catalog = id.getCatalog();
-    this.db = id.getDatabase();
-    this.table = id.getTableName();
-    this.healthScore = summary.getHealth() == null ? null : summary.getHealth().getScore();
-    this.healthStatus = healthStatus(summary);
-    this.dataSize = runtime.getDataSize();
-    this.olakeCreated = runtime.isOlakeCreated();
-    this.optimizingEnabled = runtime.getOptimizingConfig().isEnabled();
-    this.cleanupEnabled = runtime.getTableConfiguration().isExpireSnapshotEnabled();
-    this.lastRuns = lastRuns;
-    this.problems = problems;
+    return new TableListItem(
+        id.getCatalog(),
+        id.getDatabase(),
+        id.getTableName(),
+        summary.getHealth() == null ? null : summary.getHealth().score(),
+        healthStatus(summary),
+        runtime.getDataSize(),
+        runtime.isOlakeCreated(),
+        runtime.getOptimizingConfig().isEnabled(),
+        runtime.getTableConfiguration().isExpireSnapshotEnabled(),
+        lastRuns,
+        problems);
   }
 
   /** The table's stored health status; NOT_DETERMINED until it is first checked. */
@@ -83,161 +85,14 @@ public class TableListItem {
     return runs;
   }
 
-  public String getCatalog() {
-    return catalog;
-  }
-
-  public void setCatalog(String catalog) {
-    this.catalog = catalog;
-  }
-
-  public String getDb() {
-    return db;
-  }
-
-  public void setDb(String db) {
-    this.db = db;
-  }
-
-  public String getTable() {
-    return table;
-  }
-
-  public void setTable(String table) {
-    this.table = table;
-  }
-
-  public Integer getHealthScore() {
-    return healthScore;
-  }
-
-  public void setHealthScore(Integer healthScore) {
-    this.healthScore = healthScore;
-  }
-
-  public String getHealthStatus() {
-    return healthStatus;
-  }
-
-  public void setHealthStatus(String healthStatus) {
-    this.healthStatus = healthStatus;
-  }
-
-  public long getDataSize() {
-    return dataSize;
-  }
-
-  public void setDataSize(long dataSize) {
-    this.dataSize = dataSize;
-  }
-
-  public boolean isOlakeCreated() {
-    return olakeCreated;
-  }
-
-  public void setOlakeCreated(boolean olakeCreated) {
-    this.olakeCreated = olakeCreated;
-  }
-
-  public boolean isOptimizingEnabled() {
-    return optimizingEnabled;
-  }
-
-  public void setOptimizingEnabled(boolean optimizingEnabled) {
-    this.optimizingEnabled = optimizingEnabled;
-  }
-
-  public boolean isCleanupEnabled() {
-    return cleanupEnabled;
-  }
-
-  public void setCleanupEnabled(boolean cleanupEnabled) {
-    this.cleanupEnabled = cleanupEnabled;
-  }
-
-  public Map<String, LastRun> getLastRuns() {
-    return lastRuns;
-  }
-
-  public void setLastRuns(Map<String, LastRun> lastRuns) {
-    this.lastRuns = lastRuns;
-  }
-
-  @JsonInclude(JsonInclude.Include.NON_NULL)
-  public List<Problem> getProblems() {
-    return problems;
-  }
-
-  public void setProblems(List<Problem> problems) {
-    this.problems = problems;
-  }
-
   /** A check at Warning or Critical, for the Overview's problem tags and their colour. */
-  public static class Problem {
-    private String check;
-    private String status;
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record Problem(String check, String status) {}
 
-    public Problem() {}
-
-    public Problem(String check, String status) {
-      this.check = check;
-      this.status = status;
-    }
-
-    public String getCheck() {
-      return check;
-    }
-
-    public void setCheck(String check) {
-      this.check = check;
-    }
-
-    public String getStatus() {
-      return status;
-    }
-
-    public void setStatus(String status) {
-      this.status = status;
-    }
-  }
-
-  /** The latest run of one job, whatever its status. */
-  public static class LastRun {
-    private String status;
-    // null while the run is going
-    private Long finishTime;
-    private String processId;
-
-    public LastRun() {}
-
-    public LastRun(String status, Long finishTime, String processId) {
-      this.status = status;
-      this.finishTime = finishTime;
-      this.processId = processId;
-    }
-
-    public String getStatus() {
-      return status;
-    }
-
-    public void setStatus(String status) {
-      this.status = status;
-    }
-
-    public Long getFinishTime() {
-      return finishTime;
-    }
-
-    public void setFinishTime(Long finishTime) {
-      this.finishTime = finishTime;
-    }
-
-    public String getProcessId() {
-      return processId;
-    }
-
-    public void setProcessId(String processId) {
-      this.processId = processId;
-    }
-  }
+  /**
+   * The latest run of one job, whatever its status.
+   *
+   * @param finishTime null while the run is going
+   */
+  public record LastRun(String status, Long finishTime, String processId) {}
 }

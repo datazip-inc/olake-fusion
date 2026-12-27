@@ -59,7 +59,7 @@ public class TestTableRefreshApi extends HealthApiTestBase {
   @Test
   public void refreshWithoutANewCommitMovesCheckedAt() throws InterruptedException {
     append(createTable("demo", "quiet", false, SMALL_TARGET), 0, 1, 10);
-    long first = check("demo", "quiet").getCheckedAt();
+    long first = check("demo", "quiet").checkedAt();
     Thread.sleep(20);
     JsonNode health = post(tablePath("demo", "quiet") + "/refresh").result().get("health");
     Assert.assertTrue(health.get("checkedAt").asLong() > first);

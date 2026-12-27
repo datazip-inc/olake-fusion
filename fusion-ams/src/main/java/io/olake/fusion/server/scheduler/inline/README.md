@@ -34,7 +34,7 @@ expiring, blocker expiring, table refresh, tags, health score. Each one is added
 | `InlineTableExecutors` | Singleton; builds executors from `FusionManagementConf` (optional ones only when enabled) and exposes getters (null when disabled). | `FusionServiceContainer` |
 | `TableRuntimeRefreshExecutor` | Cron tick: refresh table metadata, evaluate Full → Major → Minor crons, mark `PENDING` or record `SKIPPED`; close the run when optimization is switched off. | `DefaultTableRuntime`, `CronUtils` (`fusion-core`) |
 | `OptimizingCommitExecutor` | Runs `getOptimizingProcess().commit()` for tables in `COMMITTING`. | `OptimizingProcess` (`OptimizingQueue.TableOptimizingProcess`) |
-| `OptimizingExpiringExecutor` | Keeps each table's newest 10,080 runs (`KEEP_RUNS`), and cleans up health history. | `TableProcessMapper`, `OptimizingProcessMapper`, `HealthHistoryStore` |
+| `OptimizingExpiringExecutor` | Keeps each table's newest 10,080 runs (`KEEP_PER_TABLE`), and cleans up health history. | `TableProcessMapper`, `OptimizingProcessMapper`, `HealthStore` |
 | `BlockerExpiringExecutor` | Deletes expired table blockers. | `TableBlockerMapper` |
 | `TableHealthScoreExecutor` | Computes the health score when the snapshot changed; stores it in the table summary. | `IcebergTableUtil.createOptimizingEvaluator`, `DefaultTableRuntime.setTableSummary` |
 | `SnapshotsExpiringExecutor` | Every minute, per table: when `snapshot-expire.trigger.cron` fired, expires snapshots (no file deleted), retrying up to 3 attempts, and records the run in `snapshot_expiry_process`; Iceberg format v1/v2 only. | `IcebergTableMaintainer.expireSnapshotsWithSummary`, `SnapshotExpiryProcessMapper`, `Telemetry` |
@@ -91,10 +91,10 @@ expression is `false`; OLake-UI's "Never" is an empty cron.
 ### `OptimizingExpiringExecutor`
 
 One thread. Every `runtime-data-expire-interval-hours`, per table, one transaction deletes the
-runs past the newest 10,080 (`KEEP_RUNS`), using the newest run over the limit as the id cutoff: `TableProcessMapper.deleteBefore` (`table_process`, `process_id <= cutoff`),
+runs past the newest 10,080 (`KEEP_PER_TABLE`), using the newest run over the limit as the id cutoff: `TableProcessMapper.deleteBefore` (`table_process`, `process_id <= cutoff`),
 `deleteProcessStateBefore`, `deleteTaskRuntimesBefore` (`task_runtime`, `process_id < cutoff`),
 `deleteOptimizingQuotaBefore`. This is what limits OLake-UI's run history.
-Then, at most once an hour and for all tables, `HealthHistoryStore.cleanUp`.
+Then, at most once an hour and for all tables, `HealthStore.cleanUp`, which keeps each table's newest 10,080 history rows (`KEEP_PER_TABLE`).
 
 ### `BlockerExpiringExecutor`
 
@@ -114,7 +114,7 @@ only `checkedAt` moves. Otherwise, when optimizing is on, build an evaluator ove
 `TableHealthCalculator.calculate` and `setTableHealth`. Errors are only logged as warnings. OLake-UI
 shows the score (`health.score`) in its table list.
 
-A check asked for (`checkAsync`: after a run is saved, and by API 6, `POST …/{table}/refresh`)
+An on-demand check (`checkAsync`: after a run is saved, and by API 6, `POST …/{table}/refresh`)
 first reloads the table's metadata (a caching catalog can return an old copy) and calls
 `DefaultTableRuntime.refresh(table)`, the same refresh `TableRuntimeRefreshExecutor` does once a
 minute, so a settings change saved just before shows in the tables list (API 2) at once and the

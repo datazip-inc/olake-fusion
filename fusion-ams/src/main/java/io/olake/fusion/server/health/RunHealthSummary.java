@@ -35,7 +35,7 @@ import java.util.Map;
  * <ul>
  *   <li>{@value #HEALTH_BEFORE}: copied from the stored health when the run is planned;
  *   <li>{@value #COMMITTED_SNAPSHOT}: the snapshot the run committed;
- *   <li>{@value #HEALTH_AFTER}: written by {@link RunHealthStore} when the health job checks that
+ *   <li>{@value #HEALTH_AFTER}: written by {@link HealthStore} when the health job checks that
  *       snapshot.
  * </ul>
  *
@@ -56,14 +56,14 @@ public final class RunHealthSummary {
         ? null
         : JacksonUtil.toJSONString(
             new RunHealthInfo(
-                health.getScore(),
-                String.valueOf(health.getSnapshotId()),
-                health.getCounts().getDataFiles(),
-                health.getCounts().mergeableSmallFiles(),
-                health.getCounts().getDataSize(),
-                health.getCounts().getEqualityDeleteFiles(),
-                health.getCounts().getPositionDeleteFiles(),
-                health.getCounts().getRecords()));
+                health.score(),
+                String.valueOf(health.snapshotId()),
+                health.counts().getDataFiles(),
+                health.counts().mergeableSmallFiles(),
+                health.counts().getDataSize(),
+                health.counts().getEqualityDeleteFiles(),
+                health.counts().getPositionDeleteFiles(),
+                health.counts().getRecords()));
   }
 
   /** Health before the run, from its summary; null when not known. */
