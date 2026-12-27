@@ -151,6 +151,10 @@ public abstract class PeriodicTableScheduler extends RuntimeHandlerChain {
     executor.execute(task);
   }
 
+  protected void submit(Runnable task, long delayMs) {
+    executor.schedule(task, delayMs, TimeUnit.MILLISECONDS);
+  }
+
   protected abstract long getNextExecutingTime(TableRuntime tableRuntime);
 
   protected abstract boolean enabled(TableRuntime tableRuntime);

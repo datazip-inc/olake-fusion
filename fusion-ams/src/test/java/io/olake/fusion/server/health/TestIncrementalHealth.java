@@ -375,6 +375,7 @@ public class TestIncrementalHealth {
 
   private static TableHealth fullScanAt(TableHealth health, long lastFullScanAt) {
     return new TableHealth(
+        health.formulaVersion(),
         health.score(),
         health.status(),
         health.snapshotId(),

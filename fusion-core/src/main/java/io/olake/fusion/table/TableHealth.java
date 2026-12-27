@@ -28,6 +28,8 @@ import java.util.List;
  * health} object; null until the table is first checked. Written once per check and never changed
  * afterwards, so it is shared between copies of the summary.
  *
+ * @param formulaVersion the version of the check formulas that worked this out; 0 when stored
+ *     before versions
  * @param score 0-100
  * @param status HEALTHY, WARNING or CRITICAL
  * @param counts counts of the table's live files at the checked snapshot
@@ -35,6 +37,7 @@ import java.util.List;
  *     added on from its own added and removed files
  */
 public record TableHealth(
+    int formulaVersion,
     int score,
     String status,
     long snapshotId,
@@ -51,6 +54,7 @@ public record TableHealth(
 
   /** A copy checked at another time; it shares the checks and counts, as neither changes. */
   public TableHealth withCheckedAt(long checkedAt) {
-    return new TableHealth(score, status, snapshotId, checkedAt, checks, counts, lastFullScanAt);
+    return new TableHealth(
+        formulaVersion, score, status, snapshotId, checkedAt, checks, counts, lastFullScanAt);
   }
 }

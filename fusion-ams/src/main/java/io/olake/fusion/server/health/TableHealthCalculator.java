@@ -69,6 +69,12 @@ public class TableHealthCalculator {
 
   private TableHealthCalculator() {}
 
+  /**
+   * Version of the check formulas and limits. Raise it when they change: a stored health of another
+   * version is worked out again at the next check, instead of being confirmed.
+   */
+  public static final int FORMULA_VERSION = 1;
+
   /** Full scans are repeated at least this often, to correct any drift of incremental counts. */
   public static final long FULL_SCAN_INTERVAL_MS = TimeUnit.DAYS.toMillis(1);
 
@@ -118,11 +124,7 @@ public class TableHealthCalculator {
 
   /** Empty counts with the size limits of the table's settings. */
   public static HealthCounts emptyCounts(OptimizingConfig config) {
-    long targetSize = config.getTargetSize();
-    return new HealthCounts(
-        targetSize,
-        targetSize / config.getFragmentRatio(),
-        (long) (targetSize * config.getMinTargetSizeRatio()));
+    return new HealthCounts(config.getTargetSize(), config.fragmentSize(), config.minTargetSize());
   }
 
   /**
@@ -283,6 +285,7 @@ public class TableHealthCalculator {
     boolean anyCritical = checks.stream().anyMatch(c -> HealthStatus.CRITICAL.equals(c.status()));
 
     return new TableHealth(
+        FORMULA_VERSION,
         score,
         HealthStatus.ofScore(score, anyCritical),
         snapshotId,

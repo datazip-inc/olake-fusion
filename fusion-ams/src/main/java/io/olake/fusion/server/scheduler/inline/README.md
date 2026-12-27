@@ -114,7 +114,7 @@ only `checkedAt` moves. Otherwise, when optimizing is on, build an evaluator ove
 `TableHealthCalculator.calculate` and `setTableHealth`. Errors are only logged as warnings. OLake-UI
 shows the score (`health.score`) in its table list.
 
-An on-demand check (`checkAsync`: after a run is saved, and by API 6, `POST …/{table}/refresh`)
+An on-demand check (`checkAsync`: a second after a run commits, from `handleStatusChanged` on COMMITTING to IDLE, and by API 6, `POST …/{table}/refresh`)
 first reloads the table's metadata (a caching catalog can return an old copy) and calls
 `DefaultTableRuntime.refresh(table)`, the same refresh `TableRuntimeRefreshExecutor` does once a
 minute, so a settings change saved just before shows in the tables list (API 2) at once and the

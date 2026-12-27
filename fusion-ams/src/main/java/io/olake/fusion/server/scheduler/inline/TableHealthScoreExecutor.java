@@ -26,6 +26,7 @@ import io.olake.fusion.TableRuntime;
 import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.health.PartitionRows;
 import io.olake.fusion.server.health.TableHealthCalculator;
+import io.olake.fusion.server.optimizing.OptimizingStatus;
 import io.olake.fusion.server.optimizing.maintainer.TableMaintainerFactory;
 import io.olake.fusion.server.scheduler.PeriodicTableScheduler;
 import io.olake.fusion.server.table.DefaultTableRuntime;
@@ -71,6 +72,8 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   static final long START_SPREAD_MS = TimeUnit.MINUTES.toMillis(5);
 
   private final long interval;
+  // how long the check after a run waits for the transaction that saves the run
+  private static final long AFTER_COMMIT_DELAY_MS = 1000;
   private final HealthStore store;
   // table id → the check running for it, so a table is checked once at a time
   private final Map<Long, ReentrantLock> locks = new ConcurrentHashMap<>();
@@ -86,6 +89,20 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   }
 
   // ---- schedule ----
+
+  /**
+   * A check right after a run commits (COMMITTING to IDLE), rather than at the next interval: it
+   * writes the run's health-after. The status changes inside the transaction that saves the run, so
+   * the check starts a moment later, once that is committed.
+   */
+  @Override
+  public void handleStatusChanged(TableRuntime tableRuntime, OptimizingStatus originalStatus) {
+    if (originalStatus == OptimizingStatus.COMMITTING
+        && enabled(tableRuntime)
+        && ((DefaultTableRuntime) tableRuntime).getOptimizingStatus() == OptimizingStatus.IDLE) {
+      checkAsync((DefaultTableRuntime) tableRuntime, AFTER_COMMIT_DELAY_MS);
+    }
+  }
 
   @Override
   protected boolean enabled(TableRuntime tableRuntime) {
@@ -144,6 +161,10 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
    * @return the stored health; null when the table has no snapshot yet
    */
   public CompletableFuture<TableHealth> checkAsync(DefaultTableRuntime runtime) {
+    return checkAsync(runtime, 0);
+  }
+
+  private CompletableFuture<TableHealth> checkAsync(DefaultTableRuntime runtime, long delayMs) {
     CompletableFuture<TableHealth> created = new CompletableFuture<>();
     CompletableFuture<TableHealth> existing =
         onDemandChecks.putIfAbsent(runtime.getTableIdentifier().getId(), created);
@@ -151,7 +172,7 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
       return existing;
     }
     try {
-      submit(() -> runOnDemand(runtime, created));
+      submit(() -> runOnDemand(runtime, created), delayMs);
     } catch (RejectedExecutionException e) {
       // shutting down: later callers must not wait for a check that never runs
       onDemandChecks.remove(runtime.getTableIdentifier().getId(), created);
@@ -260,6 +281,7 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
       int minCount,
       long now) {
     return last != null
+        && last.formulaVersion() == TableHealthCalculator.FORMULA_VERSION
         && last.snapshotId() == snapshot.snapshotId()
         && last.counts().sameSizes(TableHealthCalculator.emptyCounts(runtime.getOptimizingConfig()))
         && now - last.lastFullScanAt() < TableHealthCalculator.FULL_SCAN_INTERVAL_MS

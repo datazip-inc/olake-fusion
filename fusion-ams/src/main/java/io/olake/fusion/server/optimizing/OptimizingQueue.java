@@ -50,8 +50,6 @@ import io.olake.fusion.server.process.TableProcessMeta;
 import io.olake.fusion.server.resource.OptimizerInstance;
 import io.olake.fusion.server.resource.OptimizerThread;
 import io.olake.fusion.server.resource.QuotaProvider;
-import io.olake.fusion.server.scheduler.inline.InlineTableExecutors;
-import io.olake.fusion.server.scheduler.inline.TableHealthScoreExecutor;
 import io.olake.fusion.server.table.DefaultTableRuntime;
 import io.olake.fusion.server.utils.Command;
 import io.olake.fusion.server.utils.IcebergTableUtil;
@@ -814,9 +812,6 @@ public class OptimizingQueue extends PersistentBase {
           endTime = System.currentTimeMillis();
           persistAndSetCompleted(status == ProcessStatus.SUCCESS);
           trackCompleted();
-          if (status == ProcessStatus.SUCCESS) {
-            checkHealth();
-          }
         } catch (PersistenceException e) {
           LOG.warn(
               "{} failed to persist process completed, will retry next commit",
@@ -901,20 +896,6 @@ public class OptimizingQueue extends PersistentBase {
       if (snapshot != null) {
         storedSummary.put(
             RunHealthSummary.COMMITTED_SNAPSHOT, String.valueOf(snapshot.snapshotId()));
-      }
-    }
-
-    // Best effort, once the run is saved: a health check now rather than at its next interval,
-    // which writes the run's health-after
-    private void checkHealth() {
-      try {
-        TableHealthScoreExecutor healthExecutor =
-            InlineTableExecutors.getInstance().getTableHealthScoreExecutor();
-        if (healthExecutor != null) {
-          healthExecutor.checkAsync(tableRuntime);
-        }
-      } catch (Throwable t) {
-        LOG.warn("{} failed to ask for a health check", tableRuntime.getTableIdentifier(), t);
       }
     }
 

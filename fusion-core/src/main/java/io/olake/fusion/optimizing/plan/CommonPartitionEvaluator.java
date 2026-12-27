@@ -104,8 +104,8 @@ public class CommonPartitionEvaluator implements PartitionEvaluator {
     this.identifier = identifier;
     this.config = config;
     this.partition = partition;
-    this.fragmentSize = config.getTargetSize() / config.getFragmentRatio();
-    this.minTargetSize = (long) (config.getTargetSize() * config.getMinTargetSizeRatio());
+    this.fragmentSize = config.fragmentSize();
+    this.minTargetSize = config.minTargetSize();
     if (minTargetSize > config.getTargetSize() - fragmentSize) {
       LOG.warn(
           "The self-optimizing.min-target-size-ratio is set too large, some segment files will not be able to find "
