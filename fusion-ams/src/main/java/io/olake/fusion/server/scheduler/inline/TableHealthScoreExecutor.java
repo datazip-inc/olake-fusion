@@ -43,6 +43,7 @@ import org.apache.iceberg.Table;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -74,7 +75,7 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   private final long interval;
   // table id → the check running for it, so a table is checked once at a time
   private final Map<Long, ReentrantLock> locks = new ConcurrentHashMap<>();
-  // table id → the asked-for check of it not done yet, so asking twice costs one check
+  // table id → the asked-for check of it not started yet, so asking twice costs one check
   private final Map<Long, CompletableFuture<TableHealth>> askedChecks = new ConcurrentHashMap<>();
 
   public TableHealthScoreExecutor(TableService tableService, int poolSize, long interval) {
@@ -134,8 +135,8 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
   /**
    * Asks for a check now (after a run, or by a refresh), whatever the snapshot, on this executor's
-   * threads. It waits for a check of the table that is running; when one asked for is already
-   * pending, that one is returned.
+   * threads. It waits for a check of the table that is running; when one asked for has not started
+   * yet, that one is returned. One that has started may have read the table before this call.
    *
    * @return the stored health; null when the table has no snapshot yet
    */
@@ -144,20 +145,37 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     CompletableFuture<TableHealth> pending =
         askedChecks.compute(
             runtime.getTableIdentifier().getId(),
-            (id, running) -> running != null && !running.isDone() ? running : mine);
+            (id, running) -> running != null ? running : mine);
     if (pending == mine) {
-      submit(() -> runAsked(runtime, mine));
+      try {
+        submit(() -> runAsked(runtime, mine));
+      } catch (RejectedExecutionException e) {
+        // shutting down: later callers must not wait for a check that never runs
+        askedChecks.remove(runtime.getTableIdentifier().getId(), mine);
+        mine.completeExceptionally(e);
+      }
     }
     return pending;
   }
 
   @Override
   public void handleTableRemoved(TableRuntime tableRuntime) {
+    // after a check that is running, which would store the partitions again; on this executor's
+    // threads, so the table sync does not wait for it
+    submit(() -> forget(tableRuntime));
+  }
+
+  private void forget(TableRuntime tableRuntime) {
     long tableId = tableRuntime.getTableIdentifier().getId();
+    ReentrantLock lock = lockOf(tableRuntime);
+    lock.lock();
     try {
       HealthPartitionStore.getInstance().delete(tableId);
     } catch (Exception e) {
       logger.warn("Failed to delete health partitions of table {}", tableId, e);
+    } finally {
+      locks.remove(tableId, lock);
+      lock.unlock();
     }
   }
 
@@ -166,8 +184,8 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   /**
    * Checks one table and stores the result.
    *
-   * @param asked asked for (after a run, or by a refresh): reload the table's settings, work the
-   *     health out whatever the snapshot, and give health-after to the runs waiting for it
+   * @param asked asked for (after a run, or by a refresh): reload the table's settings, and work
+   *     the health out whatever the snapshot
    * @return the stored health, or null when the table has no snapshot yet
    */
   public TableHealth check(DefaultTableRuntime runtime, boolean asked) {
@@ -192,7 +210,7 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
     // 2. nothing changed: the last health holds, confirmed now
     TableHealth last = runtime.getTableHealth();
-    if (!asked && unchanged(table.table(), snapshot, last, mustOlderThan, minCount, now)) {
+    if (!asked && unchanged(runtime, table.table(), snapshot, last, mustOlderThan, minCount, now)) {
       TableHealth confirmed = last.withCheckedAt(now);
       runtime.setTableHealth(confirmed);
       return confirmed;
@@ -202,7 +220,7 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     long tableId = runtime.getTableIdentifier().getId();
     HealthPartitionStore store = HealthPartitionStore.getInstance();
     PartitionRows partitions = store.rowsOf(tableId);
-    updatePendingInput(runtime, table, snapshot);
+    bestEffort("update pending input", runtime, () -> updatePendingInput(runtime, table, snapshot));
     TableHealth health =
         TableHealthCalculator.calculate(
             table.table(),
@@ -219,8 +237,9 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     // the runs waiting for it
     store.save(tableId, partitions, HealthHistoryStore.row(tableId, snapshot, health));
     runtime.setTableHealth(health);
-    bestEffort("clean up health history", runtime, HealthHistoryStore.getInstance()::cleanUp);
-    if (asked) {
+    // a scheduled check too when there is a new snapshot: the check asked for after a run can be
+    // lost, e.g. in a restart
+    if (asked || last == null || last.getSnapshotId() != health.getSnapshotId()) {
       bestEffort(
           "record health after runs",
           runtime,
@@ -230,10 +249,11 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   }
 
   /**
-   * True when the last health still holds: the same snapshot, the daily full scan not due, and the
-   * same count of snapshots past the keep time (which moves with time alone).
+   * True when the last health still holds: the same snapshot and size settings, the daily full scan
+   * not due, and the same count of snapshots past the keep time (which moves with time alone).
    */
   private static boolean unchanged(
+      DefaultTableRuntime runtime,
       Table table,
       Snapshot snapshot,
       TableHealth last,
@@ -242,6 +262,8 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
       long now) {
     return last != null
         && last.getSnapshotId() == snapshot.snapshotId()
+        && last.getCounts()
+            .sameSizes(TableHealthCalculator.emptyCounts(runtime.getOptimizingConfig()))
         && now - last.getLastFullScanAt() < TableHealthCalculator.FULL_SCAN_INTERVAL_MS
         && last.getCounts().getExpiredSnapshots()
             == TableHealthCalculator.countExpiredSnapshots(table, mustOlderThan, minCount);
@@ -264,6 +286,8 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   private void runAsked(DefaultTableRuntime runtime, CompletableFuture<TableHealth> future) {
     ReentrantLock lock = lockOf(runtime);
     lock.lock();
+    // started: whoever asks from here on gets a new check
+    askedChecks.remove(runtime.getTableIdentifier().getId(), future);
     try {
       future.complete(check(runtime, true));
     } catch (Throwable t) {
@@ -271,7 +295,6 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
       future.completeExceptionally(t);
     } finally {
       lock.unlock();
-      askedChecks.remove(runtime.getTableIdentifier().getId(), future);
     }
   }
 

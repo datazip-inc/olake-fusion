@@ -38,7 +38,7 @@ import java.util.Locale;
 public enum HealthCheckType {
   /**
    * Small files: data files at fragment size or less (target size ÷ fragment ratio) that a run can
-   * merge; a small file that is the only data file in its partition is not counted.
+   * merge; the only small file in a partition is not counted.
    */
   SMALL_FILES(
       0.20, 0.50, "MINOR", "Each one is a file every query has to open. Lite runs merge them.") {
@@ -71,7 +71,7 @@ public enum HealthCheckType {
 
   /**
    * Medium files: data files above fragment size but below the minimum target size that a run can
-   * merge; as for small files, the only data file in a partition is not counted.
+   * merge; as for small files, the only one in a partition is not counted.
    */
   MEDIUM_FILES(
       null, 0.50, "MAJOR", "Queries open more files than needed. Medium runs merge them.") {
@@ -182,6 +182,13 @@ public enum HealthCheckType {
     public String describeValue(HealthCheckResult check, TableHealth health, boolean detailed) {
       return deletes("Position deletes", check, health);
     }
+
+    // a Medium run rewrites the files with more than 10% of their rows deleted. At Critical (10% of
+    // the table) there is such a file; below it the deletes may be spread too thin for any
+    @Override
+    public String fixedBy(HealthCheckResult check) {
+      return HealthStatus.CRITICAL.equals(check.getStatus()) ? super.fixedBy(check) : "FULL";
+    }
   },
 
   /**
@@ -265,8 +272,8 @@ public enum HealthCheckType {
     return critical;
   }
 
-  /** The run that fixes a problem with this check: MINOR, MAJOR or EXPIRY. */
-  public String fixedBy() {
+  /** The run that fixes this problem: MINOR, MAJOR, FULL or EXPIRY. */
+  public String fixedBy(HealthCheckResult check) {
     return fixedBy;
   }
 

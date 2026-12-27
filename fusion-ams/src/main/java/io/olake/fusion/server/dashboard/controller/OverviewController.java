@@ -124,9 +124,9 @@ public class OverviewController {
 
   /**
    * Lake summary: catalog, table and size counts, optimizer resources, and tables per health tier.
-   * With {@code catalog} (a comma list), every count covers only those catalogs. Tables with no
-   * health yet (never checked, or their metadata cannot be read) are only in {@code
-   * health.notDetermined}, so the tiers add up to the table count.
+   * With {@code catalog} (a comma list), every count covers only those catalogs. Only tables that
+   * have a health are counted, so the tiers add up to the table count; tables not checked yet (or
+   * whose metadata cannot be read) show only in the table list, as not determined.
    */
   public void getSummary(Context ctx) {
     Set<String> catalogs = CommonUtil.commaList(ctx.queryParam("catalog"));
@@ -146,7 +146,7 @@ public class OverviewController {
             totalDataSize,
             manager.getTotalCpu(),
             manager.getTotalMemory());
-    overviewSummary.setHealth(HealthInfoUtil.summary(tables, allTables.size() - tables.size()));
+    overviewSummary.setHealth(HealthInfoUtil.summary(tables));
     ctx.json(OkResponse.of(overviewSummary));
   }
 

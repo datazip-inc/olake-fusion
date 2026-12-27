@@ -44,7 +44,7 @@ public class TestOverviewSummaryApi extends HealthApiTestBase {
     Table deletes = createTable("demo", "deletes", false, SMALL_TARGET);
     append(deletes, 0, 1, 50);
     equalityDeletes(deletes, IntStream.range(0, 10).toArray());
-    // never checked: only in notDetermined
+    // never checked: not counted on the overview
     append(createTable("demo", "unchecked"), 0, 1, 10);
     // optimizing off
     Map<String, String> off = new HashMap<>(SMALL_TARGET);
@@ -62,7 +62,7 @@ public class TestOverviewSummaryApi extends HealthApiTestBase {
     Assert.assertEquals(2, health.get("healthy").asInt());
     Assert.assertEquals(0, health.get("warning").asInt());
     Assert.assertEquals(1, health.get("critical").asInt());
-    Assert.assertEquals(1, health.get("notDetermined").asInt());
+    Assert.assertFalse(health.has("notDetermined"));
     Assert.assertEquals(1, health.get("optimizingOff").asInt());
     Assert.assertEquals("oldest check", first.getCheckedAt(), health.get("checkedAt").asLong());
     Assert.assertEquals(3, summary.get("tableCnt").asInt());

@@ -50,8 +50,8 @@ public class RunHealthStore extends PersistentBase {
 
   /**
    * Writes health-after to the table's recent runs that committed a snapshot and have none yet: the
-   * first check asked for after a run gives its health-after, whatever snapshot it saw (another
-   * writer may have committed in between).
+   * first check after a run, asked for or of a new snapshot, gives its health-after, whatever
+   * snapshot it saw (another writer may have committed in between).
    */
   public void recordAfter(long tableId, TableHealth health) {
     String after = RunHealthSummary.encode(health);

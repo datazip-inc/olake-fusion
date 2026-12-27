@@ -419,7 +419,8 @@ public class TableController {
   }
 
   /**
-   * get file list of some partition, or of the whole table when specId is left out.
+   * get file list of some partition, or of the whole table when partition is "all" and specId is
+   * left out.
    *
    * @param ctx - context for handling the request and response
    */
@@ -429,8 +430,10 @@ public class TableController {
     String table = ctx.pathParam("table");
     String partition = ctx.pathParam("partition");
 
-    // without specId the whole table is listed and partition is ignored
-    Integer specId = ctx.queryParamAsClass("specId", Integer.class).getOrDefault(null);
+    // no specId lists the whole table; a named partition without one is of the first spec
+    Integer specId =
+        ctx.queryParamAsClass("specId", Integer.class)
+            .getOrDefault("all".equals(partition) ? null : 0);
     Integer page = ctx.queryParamAsClass("page", Integer.class).getOrDefault(1);
     Integer pageSize = ctx.queryParamAsClass("pageSize", Integer.class).getOrDefault(20);
     // optional sort=fileSize with order=asc|desc (default desc); left out keeps today's order
@@ -490,7 +493,11 @@ public class TableController {
     String search = StringUtils.trimToNull(ctx.queryParam("search"));
     Set<String> statuses = CommonUtil.commaList(ctx.queryParam("status"));
     List<String> healthStatuses =
-        List.of(HealthStatus.HEALTHY, HealthStatus.WARNING, HealthStatus.CRITICAL);
+        List.of(
+            HealthStatus.HEALTHY,
+            HealthStatus.WARNING,
+            HealthStatus.CRITICAL,
+            HealthStatus.NOT_DETERMINED);
     Preconditions.checkArgument(
         healthStatuses.containsAll(statuses),
         "status must be one of %s: %s",

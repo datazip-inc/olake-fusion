@@ -48,17 +48,22 @@ public class TableListManager {
     this.tableDescriptor = tableDescriptor;
   }
 
+  // a table with its sort keys, read once: a health check may change them during the sort
+  private record Row(DefaultTableRuntime table, Integer score, long dataSize) {}
+
   /** One page of the tables matching the query, with the total over all pages. */
   public PageResult<TableListItem> listTables(Query query) {
-    List<DefaultTableRuntime> tables =
+    List<Row> tables =
         tableRuntimeProvider.listIcebergRuntimes(query.catalogs()).stream()
             .filter(table -> matches(table, query))
+            .map(table -> new Row(table, score(table), table.getDataSize()))
             .sorted(order(query))
             .collect(Collectors.toList());
     List<DefaultTableRuntime> page =
         tables.stream()
             .skip((long) (query.page() - 1) * query.pageSize())
             .limit(query.pageSize())
+            .map(Row::table)
             .collect(Collectors.toList());
     return PageResult.of(toItems(page, query.withProblems()), tables.size());
   }
@@ -82,20 +87,20 @@ public class TableListManager {
   }
 
   // tables not checked yet sort last in either order; ties by catalog.db.table
-  private static Comparator<DefaultTableRuntime> order(Query query) {
-    Comparator<DefaultTableRuntime> order;
+  private static Comparator<Row> order(Query query) {
+    Comparator<Row> order;
     if (query.sortBySize()) {
-      order = Comparator.comparingLong(DefaultTableRuntime::getDataSize);
+      order = Comparator.comparingLong(Row::dataSize);
       order = query.descending() ? order.reversed() : order;
     } else {
       Comparator<Integer> byScore =
           query.descending() ? Comparator.reverseOrder() : Comparator.naturalOrder();
-      order = Comparator.comparing(TableListManager::score, Comparator.nullsLast(byScore));
+      order = Comparator.comparing(Row::score, Comparator.nullsLast(byScore));
     }
     return order
-        .thenComparing(t -> t.getTableIdentifier().getCatalog())
-        .thenComparing(t -> t.getTableIdentifier().getDatabase())
-        .thenComparing(t -> t.getTableIdentifier().getTableName());
+        .thenComparing(r -> r.table().getTableIdentifier().getCatalog())
+        .thenComparing(r -> r.table().getTableIdentifier().getDatabase())
+        .thenComparing(r -> r.table().getTableIdentifier().getTableName());
   }
 
   private static Integer score(DefaultTableRuntime table) {

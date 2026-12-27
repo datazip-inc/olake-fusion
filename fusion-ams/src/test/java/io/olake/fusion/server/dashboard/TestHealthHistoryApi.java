@@ -100,7 +100,7 @@ public class TestHealthHistoryApi extends HealthApiTestBase {
     Assert.assertEquals(4, run.get("before").get("dataFiles").asLong());
     Assert.assertEquals(4, run.get("before").get("smallFiles").asLong());
     Assert.assertEquals(1, run.get("after").get("dataFiles").asLong());
-    Assert.assertEquals(1, run.get("after").get("smallFiles").asLong());
+    Assert.assertEquals(0, run.get("after").get("smallFiles").asLong());
   }
 
   @Test

@@ -197,7 +197,6 @@ public class TestTableListApi extends HealthApiTestBase {
     for (String query :
         List.of(
             "status=BAD",
-            "status=NOT_DETERMINED",
             "sort=name",
             "order=up",
             "source=x",

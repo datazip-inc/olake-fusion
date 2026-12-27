@@ -51,7 +51,8 @@ public class HealthCounts {
   private long globalEqualityDeleteRecords;
   private long positionDeleteFiles;
   private long positionDeleteRecords;
-  // small and medium files that are the only data file in their partition: no run can merge them
+  // small (medium) files that are the only small (medium) file in their partition: a Lite or
+  // Medium run has nothing to merge them with
   private long loneSmallFiles;
   private long loneMediumFiles;
   // snapshots past the keep time that snapshot expiry would remove
@@ -229,12 +230,12 @@ public class HealthCounts {
     this.loneMediumFiles = loneMediumFiles;
   }
 
-  /** Small files a run can merge: those that share their partition with another data file. */
+  /** Small files a run can merge: those that share their partition with another small file. */
   public long mergeableSmallFiles() {
     return Math.max(0, fragmentFiles - loneSmallFiles);
   }
 
-  /** Medium files a run can merge: those that share their partition with another data file. */
+  /** Medium files a run can merge: those that share their partition with another medium file. */
   public long mergeableMediumFiles() {
     return Math.max(0, undersizedFiles - loneMediumFiles);
   }

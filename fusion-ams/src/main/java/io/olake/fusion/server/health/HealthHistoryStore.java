@@ -118,10 +118,7 @@ public class HealthHistoryStore extends PersistentBase {
             mapper ->
                 mapper.selectProcessesSince(
                     tableId, ProcessStatus.SUCCESS, from - RUN_LOOKBACK_MS))) {
-      String committed =
-          run.getSummary() == null
-              ? null
-              : run.getSummary().get(RunHealthSummary.COMMITTED_SNAPSHOT);
+      String committed = RunHealthSummary.committedSnapshot(run.getSummary());
       if (committed != null) {
         runs.put(committed, run);
       }

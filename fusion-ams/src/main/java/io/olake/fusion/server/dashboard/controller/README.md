@@ -79,7 +79,7 @@ All paths are under `/api/ams/v1`. "OLake-UI" marks routes OLake-UI's backend ca
 | `GET /catalogs/metastore/{type}/table-formats` | `getMetastoreTableFormats` | format names allowed for this type (always `["ICEBERG"]` for a listed type) | |
 | `GET /catalogs/metastore/{type}/storage-types` | `getMetastoreStorageTypes` | storage types allowed for this type | |
 | `GET /catalogs/{catalog}/databases?keywords=` | `TableController.getDatabaseList` | list of names | yes (forwarded) |
-| `GET /tables?catalog=&db=&search=&status=&optimizing=&source=&sort=&order=&include=&page=&pageSize=` | `TableController.getTableList` | API 2: `PageResult<TableListItem>` of every Iceberg table across catalogs, from the in-memory table runtimes. `catalog` and `db` are exact-match comma lists (`db` is the database name); `search` matches `db.table`, any case; `status` is a comma list of `HEALTHY`, `WARNING`, `CRITICAL`; `optimizing` `true` or `false`; `source` `olake` or `external`; `sort` `healthScore` (default) or `dataSize`, tables not checked yet last; `order` `asc` (default) or `desc`; `include=problems` adds each row's Warning and Critical checks, each as `{check, status}`; `pageSize` default 50. Invalid values return 400. Replaces `GET /catalogs/{catalog}/databases/{db}/tables`, which is removed | yes |
+| `GET /tables?catalog=&db=&search=&status=&optimizing=&source=&sort=&order=&include=&page=&pageSize=` | `TableController.getTableList` | API 2: `PageResult<TableListItem>` of every Iceberg table across catalogs, from the in-memory table runtimes. `catalog` and `db` are exact-match comma lists (`db` is the database name); `search` matches `db.table`, any case; `status` is a comma list of `HEALTHY`, `WARNING`, `CRITICAL`, `NOT_DETERMINED` (not checked yet); `optimizing` `true` or `false`; `source` `olake` or `external`; `sort` `healthScore` (default) or `dataSize`, tables not checked yet last; `order` `asc` (default) or `desc`; `include=problems` adds each row's Warning and Critical checks, each as `{check, status}`; `pageSize` default 50. Invalid values return 400. Replaces `GET /catalogs/{catalog}/databases/{db}/tables`, which is removed | yes |
 
 **Tables** (`TableController`, prefix `/tables/catalogs/{catalog}/dbs/{db}/tables/{table}`).
 List endpoints take `page` (default 1) and `pageSize` (default 20) and return `PageResult`.
@@ -95,7 +95,7 @@ List endpoints take `page` (default 1) and `pageSize` (default 20) and return `P
 | `GET /snapshots?ref=&operation=` | `getTableSnapshots` | `PageResult<FusionSnapshotsOfTable>`; `operation` is an `OperationType` (default all) | yes (forwarded, `pageSize=1`) |
 | `GET /snapshots/{snapshotId}/detail?ref=` | `getSnapshotDetail` | `PageResult<PartitionFileBaseInfo>` | |
 | `GET /partitions?filter=` | `getTablePartitions` | `PageResult<PartitionBaseInfo>`, sorted by partition descending | |
-| `GET /partitions/{partition}/files?specId=` | `getPartitionFileListInfo` | `PageResult<PartitionFileBaseInfo>` | |
+| `GET /partitions/{partition}/files?specId=` | `getPartitionFileListInfo` | `PageResult<PartitionFileBaseInfo>`. `partition` `all` without `specId` is the whole table; for a named partition `specId` defaults to 0 | |
 | `GET /operations` | `getTableOperations` | `PageResult<TableOperation>` (DDL history, newest first) | |
 | `GET /tags`, `GET /branches` | `getTableTags`, `getTableBranches` | `PageResult<TagOrBranchInfo>` (main branch first) | |
 | `GET /consumers` | `getTableConsumerInfos` | always empty for Iceberg | |
@@ -137,7 +137,7 @@ List endpoints take `page` (default 1) and `pageSize` (default 20) and return `P
 | `GET /files/{fileId}` | `downloadFile` | raw bytes | |
 | `GET /settings/system` | `SettingController.getSystemSetting` | all config keys sorted; `admin-password` and the DB password masked | |
 | `GET /settings/containers` | `getContainerSetting` | containers with their groups | |
-| `GET /overview/summary`, `/resource?startTime=`, `/optimizing`, `/dataSize?startTime=`, `/top?order=&orderBy=&limit=` | `OverviewController` | cached overview data; `orderBy` is `tableSize`, `fileCount` or `healthScore`; the summary counts only tables with a health, the rest are in `health.notDetermined` | |
+| `GET /overview/summary`, `/resource?startTime=`, `/optimizing`, `/dataSize?startTime=`, `/top?order=&orderBy=&limit=` | `OverviewController` | cached overview data; `orderBy` is `tableSize`, `fileCount` or `healthScore`; the summary counts only tables with a health; tables not checked yet show only in the table list | |
 | `GET /health/status` | `HealthCheckController.healthCheck` | `{"ams_ha_state": haState}` (key `AmsServiceMetrics.AMS_HA_STATE_NAME`) | |
 | `GET /versionInfo` | `VersionController.getVersionInfo` | `VersionInfo {version, commitTime}` | forwarded if called; `CLAUDE.md` uses it to check the forwarder |
 | `PUT /telemetry/install-id` | `TelemetryController.setInstallId` | `{install_id}`; id must match `[A-Za-z0-9_-]+`, at most 128 chars | |

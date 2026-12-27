@@ -59,7 +59,7 @@ public final class RunHealthSummary {
                 health.getScore(),
                 String.valueOf(health.getSnapshotId()),
                 health.getCounts().getDataFiles(),
-                health.getCounts().getFragmentFiles(),
+                health.getCounts().mergeableSmallFiles(),
                 health.getCounts().getDataSize(),
                 health.getCounts().getEqualityDeleteFiles(),
                 health.getCounts().getPositionDeleteFiles(),
@@ -74,6 +74,11 @@ public final class RunHealthSummary {
   /** Health after the run, from its summary; null when not known. */
   public static RunHealthInfo after(Map<String, String> summary) {
     return decode(summary, HEALTH_AFTER);
+  }
+
+  /** The snapshot the run committed, from its summary; null when it committed nothing. */
+  public static String committedSnapshot(Map<String, String> summary) {
+    return summary == null ? null : summary.get(COMMITTED_SNAPSHOT);
   }
 
   private static RunHealthInfo decode(Map<String, String> summary, String key) {

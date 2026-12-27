@@ -213,6 +213,7 @@ public class TableHealthInfo {
   public static class Metrics {
     private long dataSize;
     private long dataFiles;
+    // small files a run can merge, as the SMALL_FILES check counts them
     private long smallFiles;
     private long equalityDeleteFiles;
     private long positionDeleteFiles;

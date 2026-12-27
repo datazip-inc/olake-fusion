@@ -77,10 +77,8 @@ public final class HealthInfoUtil {
    * Tables per health tier, with optimizing off, and the oldest check among the tables.
    *
    * @param tables the tables that have a health
-   * @param notDetermined how many tables were left out because they have none
    */
-  public static OverviewSummary.Health summary(
-      List<DefaultTableRuntime> tables, long notDetermined) {
+  public static OverviewSummary.Health summary(List<DefaultTableRuntime> tables) {
     Map<String, Long> byStatus =
         tables.stream()
             .collect(
@@ -97,7 +95,6 @@ public final class HealthInfoUtil {
         byStatus.getOrDefault(HealthStatus.HEALTHY, 0L),
         byStatus.getOrDefault(HealthStatus.WARNING, 0L),
         byStatus.getOrDefault(HealthStatus.CRITICAL, 0L),
-        notDetermined,
         tables.stream().filter(t -> !t.getOptimizingConfig().isEnabled()).count(),
         oldestCheck);
   }
@@ -111,7 +108,7 @@ public final class HealthInfoUtil {
         .filter(c -> !HealthStatus.OK.equals(c.getStatus()))
         .filter(c -> HealthCheckType.of(c.getCheck()) != null)
         .max(Comparator.comparingDouble(HealthCheckResult::getAddedLatency))
-        .map(c -> HealthCheckType.of(c.getCheck()).fixedBy())
+        .map(c -> HealthCheckType.of(c.getCheck()).fixedBy(c))
         .orElse(null);
   }
 
@@ -119,7 +116,7 @@ public final class HealthInfoUtil {
     return new TableHealthInfo.Metrics(
         counts.getDataSize(),
         counts.getDataFiles(),
-        counts.getFragmentFiles(),
+        counts.mergeableSmallFiles(),
         counts.getEqualityDeleteFiles(),
         counts.getPositionDeleteFiles());
   }
@@ -260,6 +257,12 @@ public final class HealthInfoUtil {
                         " %s %s the most query time.",
                         capitalize(names(name)), verb(name, "adds", "add")))
             .orElse("");
+    // the score is low from several small costs together, while each check is under its limit
+    boolean noCheckPastLimit =
+        health.getChecks().stream().allMatch(c -> HealthStatus.OK.equals(c.getStatus()));
+    if (!worst.isEmpty() && noCheckPastLimit) {
+      worst = worst.substring(0, worst.length() - 1) + "; no single check is past its limit.";
+    }
     return String.format("Score %d %s.%s", score, tier, worst);
   }
 

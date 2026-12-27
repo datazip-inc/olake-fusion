@@ -100,7 +100,7 @@ public class TestOptimizingProcessesApi extends HealthApiTestBase {
     Assert.assertEquals(4, before.get("dataFiles").asLong());
     Assert.assertEquals(4, before.get("smallFiles").asLong());
     Assert.assertEquals(1, after.get("dataFiles").asLong());
-    Assert.assertEquals(1, after.get("smallFiles").asLong());
+    Assert.assertEquals(0, after.get("smallFiles").asLong());
     Assert.assertEquals("records unchanged", before.get("records"), after.get("records"));
     Assert.assertEquals(
         String.valueOf(load("demo", "events").currentSnapshot().snapshotId()),

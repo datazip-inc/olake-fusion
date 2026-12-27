@@ -26,12 +26,14 @@ import io.olake.fusion.table.HealthCounts;
 import io.olake.fusion.table.TableHealth;
 import org.apache.iceberg.BaseTable;
 import org.apache.iceberg.DataFile;
+import org.apache.iceberg.DataOperations;
 import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.HasTableOperations;
 import org.apache.iceberg.ManifestFile;
 import org.apache.iceberg.ManifestFiles;
 import org.apache.iceberg.ManifestReader;
 import org.apache.iceberg.Snapshot;
+import org.apache.iceberg.SnapshotSummary;
 import org.apache.iceberg.StaticTableOperations;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.exceptions.ValidationException;
@@ -44,8 +46,10 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Works out a table's health at one snapshot: every live file is counted, whole table, whether
@@ -86,12 +90,7 @@ public class TableHealthCalculator {
       long now,
       TableHealth previous,
       PartitionRows partitions) {
-    long targetSize = config.getTargetSize();
-    long fragmentSize = targetSize / config.getFragmentRatio();
-    long minTargetSize = (long) (targetSize * config.getMinTargetSizeRatio());
-
-    // empty counts with this check's size limits
-    HealthCounts fresh = new HealthCounts(targetSize, fragmentSize, minTargetSize);
+    HealthCounts fresh = emptyCounts(config);
     HealthCounts counts = null;
     long lastFullScanAt = now;
     List<Snapshot> newSnapshots = incrementalPath(table, snapshot, previous, fresh, now);
@@ -118,6 +117,15 @@ public class TableHealthCalculator {
         incremental ? "incremental" : "full scan",
         health.getScore());
     return health;
+  }
+
+  /** Empty counts with the size limits of the table's settings. */
+  public static HealthCounts emptyCounts(OptimizingConfig config) {
+    long targetSize = config.getTargetSize();
+    return new HealthCounts(
+        targetSize,
+        targetSize / config.getFragmentRatio(),
+        (long) (targetSize * config.getMinTargetSizeRatio()));
   }
 
   /**
@@ -162,6 +170,9 @@ public class TableHealthCalculator {
       PartitionRows partitions) {
     PartitionFileCounts change = new PartitionFileCounts();
     for (Snapshot s : newSnapshots) {
+      if (onlyRewroteManifests(s)) {
+        continue;
+      }
       for (DataFile file : s.addedDataFiles(table.io())) {
         counts.add(file, 1);
         change.add(table, counts, file, 1);
@@ -181,6 +192,21 @@ public class TableHealthCalculator {
       return null;
     }
     return counts;
+  }
+
+  // rewrite_manifests: no file added or removed, but every manifest it wrote would be read to tell.
+  // Only it sets entries-processed; the file counts are left out of the summary when they are 0
+  private static boolean onlyRewroteManifests(Snapshot snapshot) {
+    Map<String, String> summary = snapshot.summary();
+    return DataOperations.REPLACE.equals(snapshot.operation())
+        && summary != null
+        && summary.containsKey("entries-processed")
+        && Stream.of(
+                SnapshotSummary.ADDED_FILES_PROP,
+                SnapshotSummary.DELETED_FILES_PROP,
+                SnapshotSummary.ADDED_DELETE_FILES_PROP,
+                SnapshotSummary.REMOVED_DELETE_FILES_PROP)
+            .allMatch(count -> "0".equals(summary.getOrDefault(count, "0")));
   }
 
   /**

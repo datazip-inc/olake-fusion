@@ -28,6 +28,7 @@ public class RunHealthInfo {
   private Integer score;
   private String snapshotId;
   private long dataFiles;
+  // small files a run can merge, as the SMALL_FILES check counts them
   private long smallFiles;
   private long dataSize;
   private long equalityDeleteFiles;

@@ -29,10 +29,11 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Data files per partition: all of them, small ones and medium ones. A partition with one data file
- * has nothing to merge it with, so that file is not counted as one a run can merge. Holds the
- * partitions one check touched, or every partition after a full scan; {@link HealthPartitionStore}
- * keeps them between checks.
+ * Data files per partition: all of them, small ones and medium ones. Runs merge small files with
+ * small ones and medium files with medium ones, so the only one of its size in a partition (the
+ * file a compaction leaves over) is not counted as one a run can merge. Holds the partitions one
+ * check touched, or every partition after a full scan; {@link HealthPartitionStore} keeps them
+ * between checks.
  */
 final class PartitionFileCounts {
   static final int DATA_FILES = 0;
@@ -86,12 +87,12 @@ final class PartitionFileCounts {
     return new PartitionFileCounts(after);
   }
 
-  /** Small files that are the only data file in their partition. */
+  /** Small files that are the only small file in their partition. */
   long loneSmallFiles() {
     return lone(SMALL_FILES);
   }
 
-  /** Medium files that are the only data file in their partition. */
+  /** Medium files that are the only medium file in their partition. */
   long loneMediumFiles() {
     return lone(MEDIUM_FILES);
   }
@@ -109,8 +110,6 @@ final class PartitionFileCounts {
   }
 
   private long lone(int sizeClass) {
-    return partitions.values().stream()
-        .filter(c -> c[DATA_FILES] == 1 && c[sizeClass] == 1)
-        .count();
+    return partitions.values().stream().filter(c -> c[sizeClass] == 1).count();
   }
 }

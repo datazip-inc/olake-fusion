@@ -57,10 +57,9 @@ public class TestHealthScore {
               .build(),
           1);
     }
-    // one partition: its file is lone, so not mergeable, only when it is the only data file
-    boolean lone = counts.getDataFiles() == 1;
+    // one partition: the only small or medium file in it is lone, so not mergeable
     counts.setLoneFiles(
-        lone ? counts.getFragmentFiles() : 0, lone ? counts.getUndersizedFiles() : 0);
+        counts.getFragmentFiles() == 1 ? 1 : 0, counts.getUndersizedFiles() == 1 ? 1 : 0);
   }
 
   private static void equalityDeletes(HealthCounts counts, int files, long records) {
@@ -236,9 +235,9 @@ public class TestHealthScore {
     dataFiles(counts, 10, TARGET, 100);
     Assert.assertNull(HealthInfoUtil.suggestedRun(TableHealthCalculator.score(counts)));
 
-    // position deletes at Warning: a Medium run
+    // position deletes at Warning may be too spread out for a Medium run: a Full run
     positionDeletes(counts, 2, 25);
-    Assert.assertEquals("MAJOR", HealthInfoUtil.suggestedRun(TableHealthCalculator.score(counts)));
+    Assert.assertEquals("FULL", HealthInfoUtil.suggestedRun(TableHealthCalculator.score(counts)));
 
     // equality deletes at Critical add far more: a Lite run
     equalityDeletes(counts, 1, 50);
@@ -354,6 +353,18 @@ public class TestHealthScore {
     Assert.assertEquals(
         "Score 21 is below 50. Small files add the most query time.",
         HealthInfoUtil.statusReason(TableHealthCalculator.score(smallFiles)));
+
+    // equality deletes at 0.9% and position deletes at 1.9%: each under its limit, score below 80
+    HealthCounts belowLimits = counts();
+    dataFiles(belowLimits, 10, TARGET, 100);
+    equalityDeletes(belowLimits, 1, 9);
+    positionDeletes(belowLimits, 1, 19);
+    TableHealth spread = TableHealthCalculator.score(belowLimits);
+    Assert.assertTrue(spread.getChecks().stream().allMatch(c -> "OK".equals(c.getStatus())));
+    Assert.assertEquals(
+        "Score 78 is between 50 and 79. Equality deletes add the most query time; no single check"
+            + " is past its limit.",
+        HealthInfoUtil.statusReason(spread));
   }
 
   @Test

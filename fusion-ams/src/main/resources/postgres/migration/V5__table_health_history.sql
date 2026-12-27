@@ -24,8 +24,8 @@ CREATE TABLE IF NOT EXISTS table_health_history
     snapshot_id   BIGINT NOT NULL,
     commit_time   TIMESTAMPTZ NOT NULL,
     checked_at    TIMESTAMPTZ NOT NULL,
-    operation     VARCHAR(32),
-    producer      VARCHAR(32),
+    operation     TEXT,
+    producer      TEXT,
     score         INT NOT NULL,
     checks        TEXT NOT NULL,
     PRIMARY KEY (table_id, snapshot_id)
@@ -44,8 +44,8 @@ COMMENT ON COLUMN table_health_history.producer IS 'snapshot.producer: INGESTION
 COMMENT ON COLUMN table_health_history.score IS 'Health score, 0-100';
 COMMENT ON COLUMN table_health_history.checks IS 'Value of each check, JSON';
 
--- Data files per partition of each table, for the small and medium file checks: a partition with
--- one data file has nothing to merge it with. Each health check updates the partitions its new
+-- Data files per partition of each table, for the small and medium file checks: the only
+-- small (or medium) file in a partition has nothing to merge with. Each health check updates the partitions its new
 -- snapshots touched; a full scan rewrites the table's rows.
 CREATE TABLE IF NOT EXISTS table_health_partition
 (

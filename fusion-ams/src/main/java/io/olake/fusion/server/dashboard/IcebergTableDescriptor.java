@@ -903,6 +903,7 @@ public class IcebergTableDescriptor extends PersistentBase implements FormatTabl
     result.setSummary(RunHealthSummary.withoutHealthKeys(meta.getSummary()));
     result.setBefore(RunHealthSummary.before(meta.getSummary()));
     result.setAfter(RunHealthSummary.after(meta.getSummary()));
+    result.setCommittedSnapshotId(RunHealthSummary.committedSnapshot(meta.getSummary()));
     return result;
   }
 }

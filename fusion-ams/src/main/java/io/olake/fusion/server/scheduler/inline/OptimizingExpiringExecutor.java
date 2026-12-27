@@ -21,6 +21,7 @@
 package io.olake.fusion.server.scheduler.inline;
 
 import io.olake.fusion.TableRuntime;
+import io.olake.fusion.server.health.HealthHistoryStore;
 import io.olake.fusion.server.persistence.PersistentBase;
 import io.olake.fusion.server.persistence.mapper.OptimizingProcessMapper;
 import io.olake.fusion.server.persistence.mapper.SnapshotExpiryProcessMapper;
@@ -75,6 +76,12 @@ public class OptimizingExpiringExecutor extends PeriodicTableScheduler {
     } catch (Throwable throwable) {
       LOG.error(
           "Expiring table runtimes of {} failed.", tableRuntime.getTableIdentifier(), throwable);
+    }
+    try {
+      // for all tables, at most once an hour
+      HealthHistoryStore.getInstance().cleanUp();
+    } catch (Throwable throwable) {
+      LOG.error("Cleaning up health history failed.", throwable);
     }
   }
 
