@@ -128,27 +128,53 @@ save() {
 # and the Kind cluster, short refresh intervals). Merging instead of committing a full copy keeps
 # the tests on the shipped defaults for every other key, so a change to the product config is
 # tested without editing the tests. yq runs in a container so no local install is needed.
-# $TEST_SPARK_OPTIMIZER_PROPERTIES, a YAML file relative to the repository root, is merged over the
-# sparkContainer's properties on top (the performance test's executor settings).
 config() {
   mkdir -p "$TESTS_DIR/build"
-  local spark_properties='.'
-  if [[ -n "${TEST_SPARK_OPTIMIZER_PROPERTIES:-}" ]]; then
-    spark_properties="(.containers[] | select(.name == \"sparkContainer\") | .properties) *= load(\"$TEST_SPARK_OPTIMIZER_PROPERTIES\")"
-  fi
   docker run --rm -v "$REPO_DIR:/work:ro" -w /work "$YQ_IMAGE" eval-all \
     'select(fileIndex == 0) * select(fileIndex == 1)' \
     dist/src/main/fusion-bin/conf/config.yaml \
-    integration-tests/docker/fusion-config.overlay.yaml |
-    docker run -i --rm -v "$REPO_DIR:/work:ro" -w /work "$YQ_IMAGE" eval "$spark_properties" - \
-    > "$TESTS_DIR/build/config.yaml" || return 1
+    integration-tests/docker/fusion-config.overlay.yaml \
+    > "$TESTS_DIR/build/config.yaml"
   echo "Rendered $TESTS_DIR/build/config.yaml"
+  optimizer
+}
+
+# Renders build/spark-optimizer.yaml, the optimizer Deployment kind-load-image applies:
+# docker/spark-optimizer.yaml as it is, or with $TEST_SPARK_OPTIMIZER_PROPERTIES applied, a YAML
+# file relative to the repository root (the performance test's settings) with optional keys:
+#   parallelism  the optimizer's -p
+#   labels       added to the pod's labels
+#   conf         Spark settings, added as --conf before the job jar; spark-submit keeps the last
+#                value of a key, so they override the file's
+optimizer() {
+  local expression='.'
+  if [[ -n "${TEST_SPARK_OPTIMIZER_PROPERTIES:-}" ]]; then
+    expression='load(strenv(SETTINGS)) as $p
+      | ([($p.conf // {}) | to_entries | .[] | ["--conf", .key + "=" + (.value | tostring)]] | flatten) as $conf
+      | (select(.kind == "Deployment") | .spec.template.metadata.labels) *= ($p.labels // {})
+      | (select(.kind == "Deployment") | .spec.template.spec.containers[0].args) |= (
+          (to_entries | map(select(.value | test("^local://"))) | .[0].key) as $jar
+          | .[:$jar] + $conf + .[$jar:])
+      | (select(.kind == "Deployment" and $p.parallelism != null) | .spec.template.spec.containers[0].args) |= (
+          (to_entries | map(select(.value == "-p")) | .[0].key + 1) as $i
+          | .[$i] = ($p.parallelism | tostring))'
+  fi
+  docker run --rm -v "$REPO_DIR:/work:ro" -w /work -e SETTINGS="${TEST_SPARK_OPTIMIZER_PROPERTIES:-}" \
+    "$YQ_IMAGE" eval "$expression" integration-tests/docker/spark-optimizer.yaml \
+    > "$TESTS_DIR/build/spark-optimizer.yaml"
+  echo "Rendered $TESTS_DIR/build/spark-optimizer.yaml"
 }
 
 up() {
   case "$STACK" in
-    docker) up_docker ;;
-    helm) up_helm ;;
+    docker) up_docker "$@" ;;
+    helm)
+      if [[ $# -gt 0 ]]; then
+        echo "STACK=helm takes no options: $*" >&2
+        exit 2
+      fi
+      up_helm
+      ;;
   esac
 }
 
@@ -191,7 +217,7 @@ up_docker() {
     fi
     wait_for_init
     if [[ $spark_connect -eq 1 ]]; then
-      wait_for_spark_connect
+      wait_spark_connect
     fi
     echo "Core stack is up."
     return 0
@@ -205,11 +231,11 @@ up_docker() {
   compose build spark-connect hive-metastore
   compose up -d
   wait_for_init
-  wait_for_spark_connect
+  wait_spark_connect
   echo "Stack is up."
 }
 
-wait_for_spark_connect() {
+wait_spark_connect() {
   echo "Waiting for Spark Connect on port $SPARK_CONNECT_PORT..."
   for _ in $(seq 1 60); do
     if (exec 3<>"/dev/tcp/127.0.0.1/$SPARK_CONNECT_PORT") 2>/dev/null; then
@@ -222,7 +248,7 @@ wait_for_spark_connect() {
   exit 1
 }
 
-# Waits until fusion-init has created the optimizer group, the optimizer and the catalogs.
+# Waits until fusion-init has created the catalogs.
 wait_for_init() {
   echo "Waiting for $INIT to finish..."
   local state="missing -1" ams
@@ -255,20 +281,6 @@ wait_for_init() {
     echo "Timed out waiting for $INIT." >&2
     exit 1
   fi
-}
-
-wait_spark_connect() {
-  echo "Waiting for Spark Connect on port $SPARK_CONNECT_PORT..."
-  for _ in $(seq 1 60); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$SPARK_CONNECT_PORT") 2>/dev/null; then
-      echo "Stack is up."
-      return 0
-    fi
-    sleep 2
-  done
-  compose logs spark-connect || true
-  echo "Spark Connect did not open port $SPARK_CONNECT_PORT." >&2
-  exit 1
 }
 
 # Waits until the one-shot compose service $1 has exited 0.
@@ -352,6 +364,7 @@ up_helm() {
     --entrypoint /bin/sh "$CURL_IMAGE" /bootstrap.sh
 
   wait_spark_connect
+  echo "Stack is up."
 }
 
 # Renders the chart's Fusion templates with docker/helm/values.it.yaml. helm runs in a container,

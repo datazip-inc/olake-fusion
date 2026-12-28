@@ -130,7 +130,7 @@ jobs:
       PERF_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.run }}
       # how far a machine's CPU benchmark may be from the baseline's median for the run to join it
       BENCH_TOLERANCE: '0.03'
-      # tools/fusion-perf's Spark optimizer settings over the integration-test stack's
+      # tools/fusion-perf's optimizer settings (parallelism, executors) over the integration-test stack's
       TEST_SPARK_OPTIMIZER_PROPERTIES: tools/fusion-perf/config/spark-optimizer.yaml
     steps:
       - name: Check the settings
@@ -292,8 +292,6 @@ jobs:
         env:
           S3_WAREHOUSE: s3://${{ vars.PERF_BUCKET }}/warehouse/
           TEST_SPARK_CONNECT_MEMORY: 4g
-          # 4 executors run 4 tasks at once (2 took about 48 min for Lite on sf100-v1)
-          TEST_OPTIMIZER_PARALLELISM: 4
         run: ./integration-tests/scripts/stack.sh up --core --spark-connect
 
       - name: Run the regression test
