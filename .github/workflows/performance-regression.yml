@@ -247,6 +247,14 @@ jobs:
             -Dmdep.outputFile=target/classpath.txt
 
       # The same image cache as the integration tests.
+      # Anonymous pulls hit Docker Hub's rate limit (429) when many jobs miss the image cache at
+      # once, as the seed's do after images.txt changes.
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
       - name: Restore third-party images
         id: image-cache
         uses: actions/cache@v4
