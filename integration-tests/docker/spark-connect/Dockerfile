@@ -24,7 +24,9 @@ FROM apache/spark:${SPARK_VERSION}-java17
 
 ARG SPARK_VERSION=3.5.8
 ARG SCALA_BINARY=2.12
-ARG ICEBERG_VERSION=1.10.2
+# Fusion's pinned Iceberg (iceberg.version in pom.xml), so the benchmark's Spark arm compacts with
+# the same version as Fusion
+ARG ICEBERG_VERSION=1.7.2
 ARG POSTGRES_JDBC_VERSION=42.7.4
 ARG MAVEN_MIRROR=https://repo.maven.apache.org/maven2
 

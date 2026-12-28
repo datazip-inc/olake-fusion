@@ -39,6 +39,10 @@ Needs Docker, JDK 17 and, for `prepare`, `make` and a C compiler.
    tools/fusion-perf/scripts/benchmark.sh prepare --sf 1 --sets 30
    ```
 
+   `--cdc-share S` (0 to 1, default 1) scales each set's RF1 inserts and RF3 updates alike. At 1 a set
+   updates about 0.15 % of the table; 0.075 gives about 0.011 %, the change rate of OLake's published
+   compaction benchmark (about 200k of 1.8 billion rows every 2 minutes).
+
 3. Run both arms at once, until the sets run out:
 
    ```shell
@@ -62,9 +66,11 @@ Needs Docker, JDK 17 and, for `prepare`, `make` and a C compiler.
 | `--minor-cron`, `--major-cron`, `--full-cron` | never | Fusion's Lite, Medium and Full crons |
 | `--spark-cron` | never | The Spark arm's `rewrite_data_files` cron |
 | `--parallelism P` | 3 | Fusion's optimizer threads (`-p`) and, on both arms, `spark.dynamicAllocation.maxExecutors` |
+| `--executor-memory M` | 8g | Both arms' `spark.executor.memory` |
 | `--set key=value` | | Any other key of `config/benchmark.properties` |
 
-All crons are 5-field Unix crons in UTC.
+All crons are 5-field Unix crons in UTC. The query engines' heap and container limit come from
+`BM_QUERY_MEMORY` (default 8g) and `BM_QUERY_MEM_LIMIT` (default 16g) in the environment.
 
 ## What a run does
 
@@ -87,7 +93,7 @@ evenly strided; 20 % are orders of set k-1 (none for set 1). Every set is fixed 
 ## Resources
 
 Both arms' compaction get the same Spark settings: driver 1g, executors 8g with 1 core
-(`fusion.executor-memory`; Fusion's production 4g gets the Spark arm's executors OOMKilled at SF 50
+(`--executor-memory`; Fusion's production 4g gets the Spark arm's executors OOMKilled at SF 50
 until its rewrites fail) and a memory overhead of 0.15 (as the stack's container; Spark's default
 0.10 gets them OOMKilled at SF 50), dynamic allocation, at most
 `--parallelism` executors, and no limit on executor failures (`spark.executor.maxNumFailures`): a

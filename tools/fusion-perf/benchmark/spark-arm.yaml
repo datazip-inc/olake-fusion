@@ -183,9 +183,9 @@ spec:
             - --conf
             - spark.driver.memory=1g
             - --conf
-            # as fusion.executor-memory and fusion.executor-memory-overhead-factor
-            # (config/benchmark.properties)
-            - spark.executor.memory=8g
+            # benchmark.sh --executor-memory, the same as Fusion's; the overhead as
+            # fusion.executor-memory-overhead-factor (config/benchmark.properties)
+            - spark.executor.memory=__EXECUTOR_MEMORY__
             - --conf
             - spark.executor.cores=1
             - --conf

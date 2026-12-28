@@ -98,6 +98,18 @@ final class BenchmarkSettings {
     return config.requireLong("target-size-bytes", 1);
   }
 
+  /**
+   * Share of dbgen's refresh volume each CDC set uses, in (0, 1]: RF1 inserts and RF3 updates scale
+   * alike, so the 40 % / 60 % split holds.
+   */
+  double cdcShare() {
+    double share = Double.parseDouble(config.get("cdc.share", "1"));
+    if (!(share > 0 && share <= 1)) {
+      throw new PerfException("cdc.share must be in (0, 1], not " + share);
+    }
+    return share;
+  }
+
   int parallelism() {
     return (int) config.requireLong("parallelism", 1);
   }

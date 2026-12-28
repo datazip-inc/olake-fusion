@@ -45,6 +45,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -57,16 +58,18 @@ import java.util.Set;
  * <ul>
  *   <li>S0: table {@code <namespace>.lineitem_s0}, lineitem.tbl as plain appended target-size data
  *       files, no deletes; every arm's table is registered from it;
- *   <li>{@code <input.location>rf1/lineitem.tbl.u<k>}: set k's RF1 inserts, dbgen's file as is;
+ *   <li>{@code <input.location>rf1/lineitem.tbl.u<k>}: set k's RF1 inserts, the first {@code
+ *       cdc.share} of the orders in dbgen's file (all of them at 1);
  *   <li>{@code <input.location>rf3/update.<k>}: the rows of set k's RF3 orders as dbgen wrote them
  *       (lineitem.tbl or set k-1's RF1 file), one line each; ingestion applies {@link
  *       Lineitem#rf3Update} to them.
  * </ul>
  *
- * <p>RF3 keys: SF x 2,250 orders per set, so a set updates about 1.5 times the rows it inserts (40
- * % inserts, 60 % updates). 80 % of them are S0 orders, evenly strided from an offset of {@code k *
- * 7919}; 20 % are orders RF1 inserted in set k-1, taken with a fixed step (100 % S0 orders for k =
- * 1). Deterministic: both arms and every rerun apply the same sets.
+ * <p>RF3 keys: SF x 2,250 x {@code cdc.share} orders per set, as RF1 has SF x 1,500 x {@code
+ * cdc.share}, so a set updates about 1.5 times the rows it inserts (40 % inserts, 60 % updates). 80
+ * % of them are S0 orders, evenly strided from an offset of {@code k * 7919}; 20 % are orders RF1
+ * inserted in set k-1, taken with a fixed step (100 % S0 orders for k = 1). Deterministic: both
+ * arms and every rerun apply the same sets.
  *
  * <p>RF3 changes only columns it computes from the row's keys and part (see {@link
  * Lineitem#rf3Update}), so an order's dbgen rows give its update in every set, including an order
@@ -90,7 +93,8 @@ final class Prepare {
     Path lineitem = dbgenDir.resolve("lineitem.tbl");
     long[] s0Orders = writeS0(s0, lineitem, settings.targetSizeBytes());
 
-    int rf3Orders = (int) Math.max(1, Math.round(sf * RF3_ORDERS_PER_SF));
+    double share = settings.cdcShare();
+    int rf3Orders = (int) Math.max(1, Math.round(sf * RF3_ORDERS_PER_SF * share));
     // set k's RF3 rows, written locally: those of set k-1's RF1 orders now, those of S0's orders in
     // one pass over lineitem.tbl after the loop
     List<Path> rf3Rows = new ArrayList<>();
@@ -102,6 +106,9 @@ final class Prepare {
         Path rf1 = dbgenDir.resolve("lineitem.tbl.u" + k);
         if (!Files.exists(rf1)) {
           throw new PerfException("dbgen made no " + rf1 + "; run dbgen -U with at least " + sets);
+        }
+        if (share < 1) {
+          rf1 = firstOrders(rf1, dbgenDir.resolve("rf1.insert." + k), share);
         }
         upload(env.io(), rf1, rf1Location(settings, k));
         List<Long> rf1Orders = previousRf1 == null ? List.of() : orderKeys(previousRf1);
@@ -244,6 +251,17 @@ final class Prepare {
         }
       }
     }
+  }
+
+  /** Writes the lines of the first {@code share} of the orders in {@code rf1} to {@code out}. */
+  private static Path firstOrders(Path rf1, Path out, double share) throws IOException {
+    List<Long> orders = orderKeys(rf1);
+    Set<Long> kept =
+        new HashSet<>(orders.subList(0, (int) Math.max(1, Math.round(orders.size() * share))));
+    try (BufferedWriter writer = Files.newBufferedWriter(out, StandardCharsets.UTF_8)) {
+      copyRows(rf1, kept, writer);
+    }
+    return out;
   }
 
   private static long orderKey(String line) {

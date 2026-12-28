@@ -21,8 +21,9 @@
 # one compacted by Fusion, one by Spark's rewrite_data_files, with TPC-H Q1 timed on both. For
 # reproducing benchmarks locally; not run in CI. See tools/fusion-perf/benchmark/README.md.
 #
-#   benchmark.sh prepare --sf N --sets N [--pin FILE]
-#       Starts the stack, generates TPC-H with the pinned dbgen and writes S0 and N CDC sets
+#   benchmark.sh prepare --sf N --sets N [--cdc-share S] [--pin FILE]
+#       Starts the stack, generates TPC-H with the pinned dbgen and writes S0 and N CDC sets;
+#       --cdc-share: the share of dbgen's refresh volume per set, in (0, 1] (default 1)
 #   benchmark.sh run --out DIR [options]
 #       Starts the stack (if not up), runs both arms until the sets run out, and writes the
 #       results to DIR/result/pf-bm/<YYYY-MM-DD>-<n>/
@@ -32,6 +33,7 @@
 #         --spark-cron C              the Spark arm's rewrite_data_files cron (default: never)
 #         --parallelism P             Fusion's optimizer threads and, on both arms, the most
 #                                     executors (default 3)
+#         --executor-memory M         both arms' executor memory (default 8g)
 #         --set key=value             any other setting of config/benchmark.properties
 #   benchmark.sh down [--all]
 #       Removes the stack; MinIO and the REST catalog keep S0 and the sets unless --all
@@ -52,6 +54,7 @@ KUBECTL=(docker exec -i "$KIND_NODE" kubectl --kubeconfig /etc/kubernetes/admin.
 WORK="$PERF_DIR/target/benchmark"
 PIN="${DBGEN_PIN:-$SCRIPT_DIR/tpch-dbgen.pin}"
 PARALLELISM=3
+EXECUTOR_MEMORY=8g
 
 die() { echo "benchmark.sh: $*" >&2; exit 2; }
 
@@ -92,7 +95,8 @@ up() {
     echo "Loading fusion-spark-connect:test into $node"
     docker save fusion-spark-connect:test | docker exec -i "$node" ctr --namespace=k8s.io images import -
   done
-  sed "s/__PARALLELISM__/$PARALLELISM/" "$PERF_DIR/benchmark/spark-arm.yaml" | "${KUBECTL[@]}" apply -f -
+  sed -e "s/__PARALLELISM__/$PARALLELISM/" -e "s/__EXECUTOR_MEMORY__/$EXECUTOR_MEMORY/" \
+    "$PERF_DIR/benchmark/spark-arm.yaml" | "${KUBECTL[@]}" apply -f -
   # a changed setting must reach the driver
   "${KUBECTL[@]}" -n spark-arm rollout restart deployment/spark-arm
   "${KUBECTL[@]}" -n spark-arm rollout status deployment/spark-arm --timeout=300s
@@ -141,11 +145,12 @@ stop_run() {
 }
 
 prepare() {
-  local sf=1 sets=""
+  local sf=1 sets="" share=1
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --sf) sf="$2"; shift 2 ;;
       --sets) sets="$2"; shift 2 ;;
+      --cdc-share) share="$2"; shift 2 ;;
       --pin) PIN="$2"; shift 2 ;;
       *) die "unknown argument: $1" ;;
     esac
@@ -161,7 +166,7 @@ prepare() {
   (cd "$out" && "$DBGEN_HOME/dbgen" -f -s "$sf" -T L && "$DBGEN_HOME/dbgen" -f -s "$sf" -U "$sets")
   CLASSPATH_VALUE="$(classpath)"
   up
-  bench prepare --dbgen-dir "$out" --sf "$sf" --sets "$sets"
+  bench prepare --dbgen-dir "$out" --sf "$sf" --sets "$sets" "cdc.share=$share"
 }
 
 run() {
@@ -175,12 +180,13 @@ run() {
       --full-cron) overrides+=("fusion.full.cron=$2"); shift 2 ;;
       --spark-cron) overrides+=("compaction.spark.cron=$2"); shift 2 ;;
       --parallelism) PARALLELISM="$2"; shift 2 ;;
+      --executor-memory) EXECUTOR_MEMORY="$2"; shift 2 ;;
       --set) overrides+=("$2"); shift 2 ;;
       *) die "unknown argument: $1" ;;
     esac
   done
   [[ -n "$out" ]] || die "--out DIR is required"
-  overrides+=("parallelism=$PARALLELISM")
+  overrides+=("parallelism=$PARALLELISM" "fusion.executor-memory=$EXECUTOR_MEMORY")
 
   local base day n
   base="$out/result/pf-bm"
@@ -220,5 +226,5 @@ case "${1:-}" in
   prepare) shift; prepare "$@" ;;
   run) shift; run "$@" ;;
   down) shift; down "$@" ;;
-  *) echo "usage: $0 prepare --sf N --sets N | run --out DIR [options] | down [--all]" >&2; exit 2 ;;
+  *) echo "usage: $0 prepare --sf N --sets N [--cdc-share S] | run --out DIR [options] | down [--all]" >&2; exit 2 ;;
 esac
