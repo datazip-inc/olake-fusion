@@ -144,11 +144,13 @@ public final class RegressionRun {
   }
 
   /**
-   * One verdict per result against the baseline median of its type.
+   * One verdict per result against the baseline median of its type, on the given machine (null: not
+   * checked).
    *
    * @throws PerfException when the baseline holds no run of a type
    */
-  public List<Verdict> verdicts(List<CompactionResult> results, Baseline baseline) {
+  public List<Verdict> verdicts(
+      List<CompactionResult> results, Baseline baseline, Verdict.Machine machine) {
     List<Verdict> verdicts = new ArrayList<>();
     for (CompactionResult result : results) {
       CompactionType type = result.type();
@@ -159,7 +161,7 @@ public final class RegressionRun {
                   () ->
                       new PerfException(
                           "the baseline holds no " + type + " run: run the workflow's seed"));
-      verdicts.add(Verdict.of(result, median, settings.margin()));
+      verdicts.add(Verdict.of(result, median, settings.margin(), machine));
     }
     return verdicts;
   }

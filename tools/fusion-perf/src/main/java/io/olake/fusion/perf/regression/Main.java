@@ -77,18 +77,19 @@ import java.util.stream.Stream;
  * tables with its run's executor pods and logs; each run's optimizer logs are copied to {@code
  * logs/runs/<type>/} of the results directory.
  *
- * <p>Exit codes: 0 pass, 1 regression, 2 error (no verdict). One verdict per type (see {@link
- * Verdict}): {@code PASS}, {@code IMPROVED} (faster than the baseline median times 1 - {@code
- * regression.margin}; also a {@code ::notice} on GitHub) and {@code SEED} give 0, {@code FAIL}
- * (slower than the baseline median times 1 + {@code regression.margin}) gives 1, and {@code ERROR
- * <type>} (the Fusion run failed, was skipped, timed out, committed nothing or more than once, or
- * Q1 after it failed) or {@code ERROR setup} (settings, stack, baseline file, or "integrity of
- * setup failed" when the Sn metadata file is missing, Sn is not its current snapshot, or a file Sn
- * references is missing, or the baseline is missing, empty or for another dataset) gives 2. On 1 or
- * 2 no baseline is written. A FAIL is final: there is no retry, because a slow machine only adds
- * time (the workflow labels a run on a slow machine and keeps it out of the baseline). With {@code
- * regression.runs-location}, each run writes its files under its own location there, deleted when
- * the exit code is 0 and kept otherwise.
+ * <p>Exit codes: 0 pass, 1 regression, 2 error or inconclusive (no verdict). One verdict per type
+ * (see {@link Verdict}): {@code PASS}, {@code IMPROVED} (faster than the baseline median times 1 -
+ * {@code regression.margin}; also a {@code ::notice} on GitHub) and {@code SEED} give 0, {@code
+ * FAIL} (slower than the baseline median times 1 + {@code regression.margin}) gives 1, {@code
+ * INCONCLUSIVE} (with PERF_MACHINE_CLASS: a FAIL on a slow machine, or any verdict on a fast
+ * machine or one with no CPU benchmark score; also a {@code ::warning} on GitHub) gives 2, and
+ * {@code ERROR <type>} (the Fusion run failed, was skipped, timed out, committed nothing or more
+ * than once, or Q1 after it failed) or {@code ERROR setup} (settings, stack, baseline file, or
+ * "integrity of setup failed" when the Sn metadata file is missing, Sn is not its current snapshot,
+ * or a file Sn references is missing, or the baseline is missing, empty or for another dataset)
+ * gives 2. On 1 or 2 no baseline is written. A FAIL on a normal machine is final: there is no
+ * retry. With {@code regression.runs-location}, each run writes its files under its own location
+ * there, deleted when the exit code is 0 and kept otherwise.
  *
  * <p>CI is {@code .github/workflows/performance-regression.yml}; its header lists the repository
  * variables. Run it locally the same way, from the repository root, with Docker and JDK 17 (the
@@ -169,7 +170,9 @@ public final class Main {
         }
         results = run.compactDataset(dataset, runId());
         verdicts.addAll(
-            seed ? run.seedVerdicts(results.types()) : run.verdicts(results.types(), baseline));
+            seed
+                ? run.seedVerdicts(results.types())
+                : run.verdicts(results.types(), baseline, machine()));
         int exitCode = Verdict.exitCode(verdicts);
         Path baselineOut = path(options, "baseline-out", null);
         if (baselineOut != null && exitCode == 0) {
@@ -202,6 +205,10 @@ public final class Main {
           .forEach(
               verdict ->
                   System.out.println("::notice title=Faster than the baseline::" + verdict.line()));
+      verdicts.stream()
+          .filter(verdict -> verdict.outcome() == Verdict.Outcome.INCONCLUSIVE)
+          .forEach(
+              verdict -> System.out.println("::warning title=Inconclusive::" + verdict.line()));
     }
     return exitCode;
   }
@@ -231,6 +238,20 @@ public final class Main {
               + "): run the workflow's seed");
     }
     return baseline;
+  }
+
+  /**
+   * The machine's CPU benchmark against the baseline's (PERF_MACHINE_CLASS: normal, slow, fast or
+   * unknown, set by the workflow), or null when not set: the verdict then does not check it.
+   */
+  private static Verdict.Machine machine() {
+    String value = env("PERF_MACHINE_CLASS", null);
+    try {
+      return value == null ? null : Verdict.Machine.valueOf(value.toUpperCase(Locale.ROOT));
+    } catch (IllegalArgumentException e) {
+      LOG.warn("PERF_MACHINE_CLASS is not normal, slow, fast or unknown: {}", value);
+      return Verdict.Machine.UNKNOWN;
+    }
   }
 
   /** The machine's CPU benchmark score (PERF_CPU_BENCH, MB/s), or null when not set. */

@@ -20,18 +20,20 @@
 # integration-test stack (core services and the Spark Connect query engine), register a table on
 # the pre-built TPC-H dataset in S3, run one type once from its Sn, and compare the run's duration
 # with the median of master's baseline (the last 5 passing runs of the type, regression.history-
-# size), allowing regression.margin (10 %). One job (one stack, one runner) per type: Lite (minor),
+# size), allowing regression.margin (5 %). One job (one stack, one runner) per type: Lite (minor),
 # Medium (major) and Full run in parallel, each with its own verdict; one failed type fails the
 # run. A FAIL is final: there is no retry. TPC-H Q1 is timed after the run (not at Sn). A red run
-# is a signal; it blocks no PR and no release.
-#   exit 0 pass, 1 regression, 2 error (no verdict)
+# is a signal; it blocks no PR and no release, and is not a required check.
+#   exit 0 pass, 1 regression, 2 error or inconclusive (no verdict)
 #
 # CPU benchmark label: hosted runners guarantee no CPU, VM type, region or host, and about half of
 # the runners are 6-17 % slower on the same CPU model. Each job runs a 10-second CPU benchmark
 # (scripts/describe_machine.sh) before and after the test and compares it with the median score in
-# the baseline. A run on a machine more than 3 % from that median (or one that became more than 3 %
-# slower during the test) still gets its verdict but is not added to the baseline; a slow machine
-# adds a warning that a FAIL may come from the machine (about 1 job in 10 on these runners).
+# the baseline. Only a passing run on a machine within 3 % of that median is added to the baseline.
+# On a slow machine a PASS stays a PASS, but a FAIL becomes "INCONCLUSIVE: slow machine, rerun"; on
+# a fast machine, or with no score, every verdict becomes "INCONCLUSIVE: rerun", since a PASS there
+# could hide a regression (PERF_MACHINE_CLASS). A machine that became more than 3 % slower during
+# the test keeps its verdict, with a note, and is not added to the baseline.
 # TODO: a dedicated runner, which removes the slow machines.
 #
 # Runs on every push to staging and to master, and by hand on any branch.
@@ -202,6 +204,8 @@ jobs:
           echo "bench=$bench" >> "$GITHUB_OUTPUT"
           echo "machine=$machine" >> "$GITHUB_OUTPUT"
           note() { printf '### CPU benchmark\n\n%s\n\n' "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          # normal, slow, fast or unknown: the verdict's PERF_MACHINE_CLASS
+          class() { echo "class=$1" >> "$GITHUB_OUTPUT"; }
           if [[ "$SEED" == "true" ]]; then
             note "Machine: ${bench:-no score} MB/s."
             echo "save=true" >> "$GITHUB_OUTPUT"
@@ -213,22 +217,25 @@ jobs:
                      else (.[length / 2 - 1] + .[length / 2]) / 2 end' "$OUT/baseline-in/baseline.json")"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           if [[ -z "$bench" || -z "$ref" ]]; then
-            note "No CPU benchmark score (machine: ${bench:-none}, baseline: ${ref:-none}): not checked."
-            echo "save=true" >> "$GITHUB_OUTPUT"
+            note "No CPU benchmark score (machine: ${bench:-none}, baseline: ${ref:-none}): the verdict is inconclusive and the run is not added to the baseline."
+            class unknown
+            echo "save=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           change="$(awk -v b="$bench" -v r="$ref" 'BEGIN { printf "%+.1f", (b / r - 1) * 100 }')"
           line="Machine: $bench MB/s, baseline median: $ref MB/s ($change %)."
           if awk -v b="$bench" -v r="$ref" -v t="$BENCH_TOLERANCE" 'BEGIN { exit !(b < r * (1 - t)) }'; then
-            note "$line Slow machine: the run is not added to the baseline, and a FAIL may come from the machine."
-            echo "::warning::$PERF_TYPE: slow machine ($line); the run is not added to the baseline, and a FAIL may come from the machine."
+            note "$line Slow machine: the run is not added to the baseline, and a FAIL is inconclusive."
+            class slow
             echo "save=false" >> "$GITHUB_OUTPUT"
           elif awk -v b="$bench" -v r="$ref" -v t="$BENCH_TOLERANCE" 'BEGIN { exit !(b > r * (1 + t)) }'; then
             seen="$(jq -r '[.history[][] | .machine // empty] | unique | join("; ")' "$OUT/baseline-in/baseline.json")"
-            note "$line Faster machine than the baseline's: the run is not added to the baseline. This machine: $machine. Baseline machines: ${seen:-unknown}."
+            note "$line Faster machine than the baseline's: the verdict is inconclusive and the run is not added to the baseline. This machine: $machine. Baseline machines: ${seen:-unknown}."
+            class fast
             echo "save=false" >> "$GITHUB_OUTPUT"
           else
             note "$line"
+            class normal
             echo "save=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -306,6 +313,7 @@ jobs:
         env:
           PERF_CPU_BENCH: ${{ steps.bench.outputs.bench }}
           PERF_MACHINE: ${{ steps.bench.outputs.machine }}
+          PERF_MACHINE_CLASS: ${{ steps.bench.outputs.class }}
         run: |
           args=(--config "$OUT/regression.properties"
             --summary-file "$GITHUB_STEP_SUMMARY" --results-dir "$OUT/results")

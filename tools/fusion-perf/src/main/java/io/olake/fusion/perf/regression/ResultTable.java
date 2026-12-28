@@ -188,7 +188,8 @@ final class ResultTable {
       return outcome;
     }
     double change = (result.durationMs() - baselineMs.get()) / baselineMs.get() * 100;
-    return String.format(Locale.ROOT, "%s %+.1f %%", outcome, change);
+    String reason = verdict.reason() == null ? "" : " (" + verdict.reason() + ")";
+    return String.format(Locale.ROOT, "%s %+.1f %%%s", outcome, change, reason);
   }
 
   private static Verdict verdictOf(CompactionType type, List<Verdict> verdicts) {

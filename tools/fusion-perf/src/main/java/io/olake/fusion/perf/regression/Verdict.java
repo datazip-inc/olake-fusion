@@ -29,31 +29,56 @@ import java.util.Optional;
 
 /** The verdict of one type, or of the setup, as one line of the job summary. */
 public final class Verdict {
-  /** Outcomes; exit code 0 for the first three, 1 for a regression, 2 for an error. */
+  /**
+   * Outcomes; exit code 0 for the first three, 1 for a regression, 2 for an error or an
+   * inconclusive run.
+   */
   public enum Outcome {
     PASS,
     IMPROVED,
     SEED,
     FAIL,
+    INCONCLUSIVE,
     ERROR
+  }
+
+  /**
+   * The machine's CPU benchmark score against the baseline's (CI's PERF_MACHINE_CLASS): normal
+   * (within the tolerance), slow, fast, or unknown (no score on either side).
+   */
+  public enum Machine {
+    NORMAL,
+    SLOW,
+    FAST,
+    UNKNOWN
   }
 
   private final CompactionType type;
   private final Outcome outcome;
   private final String line;
+  private final String reason;
 
   private Verdict(CompactionType type, Outcome outcome, String line) {
+    this(type, outcome, line, null);
+  }
+
+  private Verdict(CompactionType type, Outcome outcome, String line, String reason) {
     this.type = type;
     this.outcome = outcome;
     this.line = line;
+    this.reason = reason;
   }
 
   /**
    * Compares a measured run with the baseline median of its type: {@code FAIL} when slower than the
    * median times 1 + {@code margin}, {@code IMPROVED} when faster than the median times 1 - {@code
-   * margin}, else {@code PASS}.
+   * margin}, else {@code PASS}. On a machine the baseline's medians do not hold for, the verdict is
+   * {@code INCONCLUSIVE}: a {@code FAIL} on a slow machine (which only adds time), and every
+   * verdict on a fast machine or one with no CPU benchmark score (which could hide a regression). A
+   * null machine (a local run) is not checked.
    */
-  public static Verdict of(CompactionResult result, double baselineMs, double margin) {
+  public static Verdict of(
+      CompactionResult result, double baselineMs, double margin, Machine machine) {
     String type = name(result.type());
     Optional<String> error = result.errorReason();
     if (error.isPresent()) {
@@ -69,17 +94,27 @@ public final class Verdict {
     } else {
       outcome = Outcome.PASS;
     }
+    String reason = null;
+    if (machine == Machine.SLOW && outcome == Outcome.FAIL) {
+      outcome = Outcome.INCONCLUSIVE;
+      reason = "slow machine, rerun";
+    } else if (machine == Machine.FAST || machine == Machine.UNKNOWN) {
+      outcome = Outcome.INCONCLUSIVE;
+      reason = machine == Machine.FAST ? "fast machine, rerun" : "no CPU score, rerun";
+    }
     return new Verdict(
         result.type(),
         outcome,
         String.format(
             Locale.ROOT,
-            "%s  %s  baseline %.1f s  current %.1f s  %+.1f %%",
+            "%s  %s  baseline %.1f s  current %.1f s  %+.1f %%%s",
             outcome,
             type,
             baselineMs / 1000,
             current / 1000,
-            change));
+            change,
+            reason == null ? "" : "  " + reason),
+        reason);
   }
 
   /** A seed run: measured for a new baseline, compared with nothing. */
@@ -113,9 +148,15 @@ public final class Verdict {
     return line;
   }
 
-  /** 2 when any verdict is an error, 1 when any is a regression, else 0. */
+  /** Why the verdict is inconclusive, or null. */
+  public String reason() {
+    return reason;
+  }
+
+  /** 2 when any verdict is an error or inconclusive, 1 when any is a regression, else 0. */
   public static int exitCode(List<Verdict> verdicts) {
-    if (verdicts.stream().anyMatch(v -> v.outcome == Outcome.ERROR)) {
+    if (verdicts.stream()
+        .anyMatch(v -> v.outcome == Outcome.ERROR || v.outcome == Outcome.INCONCLUSIVE)) {
       return 2;
     }
     if (verdicts.stream().anyMatch(v -> v.outcome == Outcome.FAIL)) {

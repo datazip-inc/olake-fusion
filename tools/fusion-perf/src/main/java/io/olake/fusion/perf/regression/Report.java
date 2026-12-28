@@ -70,7 +70,10 @@ final class Report {
   static String markdown(List<Verdict> verdicts, ResultTable table, int exitCode) {
     String errors =
         verdicts.stream()
-            .filter(verdict -> verdict.outcome() == Verdict.Outcome.ERROR)
+            .filter(
+                verdict ->
+                    verdict.outcome() == Verdict.Outcome.ERROR
+                        || verdict.outcome() == Verdict.Outcome.INCONCLUSIVE)
             .map(Verdict::line)
             .collect(Collectors.joining("\n"));
     return "## Compaction performance regression\n\n"
@@ -81,15 +84,20 @@ final class Report {
         + "\n";
   }
 
-  /** {@code Fusion compaction performance: 3 types, 2 passed, 1 regressed, 0 errors, 9m 12s}. */
+  /**
+   * {@code Fusion compaction performance: 3 types, 2 passed, 1 regressed, 0 inconclusive, 0 errors,
+   * 9m 12s}.
+   */
   private static String header(List<Verdict> verdicts, long wallMillis) {
     long types = verdicts.stream().filter(verdict -> verdict.type() != null).count();
     long regressed = count(verdicts, Verdict.Outcome.FAIL);
+    long inconclusive = count(verdicts, Verdict.Outcome.INCONCLUSIVE);
     long errors = count(verdicts, Verdict.Outcome.ERROR);
-    long passed = verdicts.size() - regressed - errors;
+    long passed = verdicts.size() - regressed - inconclusive - errors;
     return String.format(
-        "Fusion compaction performance: %d types, %d passed, %d regressed, %d errors, %s wall time",
-        types, passed, regressed, errors, time(wallMillis));
+        "Fusion compaction performance: %d types, %d passed, %d regressed, %d inconclusive, %d"
+            + " errors, %s wall time",
+        types, passed, regressed, inconclusive, errors, time(wallMillis));
   }
 
   private static long count(List<Verdict> verdicts, Verdict.Outcome outcome) {
