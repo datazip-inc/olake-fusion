@@ -29,6 +29,7 @@ olakego/mc:RELEASE.2025-04-03T17-07-56Z
 curlimages/curl:8.10.1
 docker:27-cli
 mikefarah/yq:4
+alpine/helm:3.22.2
 
 # Kind's node image, pulled by `kind create cluster` through the host Docker socket.
 kindest/node:v1.28.0
