@@ -86,7 +86,7 @@ import java.util.stream.Stream;
  * setup failed" when the Sn metadata file is missing, Sn is not its current snapshot, or a file Sn
  * references is missing, or the baseline is missing, empty or for another dataset) gives 2. On 1 or
  * 2 no baseline is written. A FAIL is final: there is no retry, because a slow machine only adds
- * time (the workflow keeps slow machines out with its CPU benchmark gate). With {@code
+ * time (the workflow labels a run on a slow machine and keeps it out of the baseline). With {@code
  * regression.runs-location}, each run writes its files under its own location there, deleted when
  * the exit code is 0 and kept otherwise.
  *
