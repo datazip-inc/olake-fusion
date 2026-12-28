@@ -111,8 +111,11 @@ so they are not all scanned at once. Per run: `check(runtime, false)`. Skip if t
 If the snapshot, the count of snapshots past the keep time the size settings and the daily full scan are unchanged,
 only `checkedAt` moves. Otherwise, when optimizing is on, build an evaluator over all partitions
 (`Integer.MAX_VALUE`) and call `setTableSummary(pendingInput)` for the file totals and metrics; then
-`TableHealthCalculator.calculate` and `setTableHealth`. Errors are only logged as warnings. OLake-UI
-shows the score (`health.score`) in its table list.
+`TableHealthCalculator.calculate` and `HealthStore.save` for every snapshot since the last check,
+oldest first, so each gets a health history row, and `setTableHealth` for the latest. Only the latest
+is checked when the last result cannot be carried forward, for example with more than 1,000 new. The
+daily full scan is done at the latest, after the ones before it are checked. Errors are
+only logged as warnings. OLake-UI shows the score (`health.score`) in its table list.
 
 An on-demand check (`checkAsync`: a second after a run commits, from `handleStatusChanged` on COMMITTING to IDLE, and by API 6, `POST …/{table}/refresh`)
 first reloads the table's metadata (a caching catalog can return an old copy) and calls

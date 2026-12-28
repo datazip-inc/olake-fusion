@@ -45,6 +45,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -82,10 +83,27 @@ public class TableHealthCalculator {
   public static final int MAX_INCREMENTAL_SNAPSHOTS = 1000;
 
   /**
+   * The snapshots to check, oldest first: each one committed since {@code previous}, so each gets a
+   * history row. Only {@code current} when nothing is new or {@code previous} cannot be carried
+   * forward (see {@link #newSnapshots}).
+   */
+  public static List<Snapshot> snapshotsToCheck(
+      Table table, Snapshot current, OptimizingConfig config, TableHealth previous) {
+    List<Snapshot> newestFirst = newSnapshots(table, current, previous, emptyCounts(config));
+    if (newestFirst == null || newestFirst.isEmpty()) {
+      return List.of(current);
+    }
+    List<Snapshot> oldestFirst = new ArrayList<>(newestFirst);
+    Collections.reverse(oldestFirst);
+    return oldestFirst;
+  }
+
+  /**
    * Works out the table's health at {@code snapshot}. When {@code previous} can be carried forward
    * (see {@link #incrementalPath}), only the manifests the new snapshots wrote are read, and the
    * stored partitions they touched; otherwise every manifest is. {@code partitions} holds the
-   * partitions counted, to store after.
+   * partitions counted, to store after. The daily full scan is done only at the {@code latest}
+   * snapshot, so the ones before it are still counted from {@code previous}.
    */
   public static TableHealth calculate(
       Table table,
@@ -95,11 +113,15 @@ public class TableHealthCalculator {
       int minCount,
       long now,
       TableHealth previous,
-      PartitionRows partitions) {
+      PartitionRows partitions,
+      boolean latest) {
     HealthCounts fresh = emptyCounts(config);
     HealthCounts counts = null;
     long lastFullScanAt = now;
-    List<Snapshot> newSnapshots = incrementalPath(table, snapshot, previous, fresh, now);
+    List<Snapshot> newSnapshots =
+        latest
+            ? incrementalPath(table, snapshot, previous, fresh, now)
+            : newSnapshots(table, snapshot, previous, fresh);
     if (newSnapshots != null) {
       counts = addOn(previous.counts().copy(), table, previous, newSnapshots, partitions);
       lastFullScanAt = previous.lastFullScanAt();
@@ -127,18 +149,24 @@ public class TableHealthCalculator {
     return new HealthCounts(config.getTargetSize(), config.fragmentSize(), config.minTargetSize());
   }
 
+  /** The {@link #newSnapshots}, or null also when the daily full scan is due. */
+  static List<Snapshot> incrementalPath(
+      Table table, Snapshot snapshot, TableHealth previous, HealthCounts fresh, long now) {
+    return previous != null && now - previous.lastFullScanAt() >= FULL_SCAN_INTERVAL_MS
+        ? null
+        : newSnapshots(table, snapshot, previous, fresh);
+  }
+
   /**
    * The snapshots committed since {@code previous} was worked out, newest first (empty when the
    * snapshot is the same), or null when a full scan is needed: no previous result or one stored
-   * before incremental checks, a size setting changed, the daily full scan is due, more than
-   * {@value #MAX_INCREMENTAL_SNAPSHOTS} new snapshots, or the previous snapshot is not an ancestor
-   * of this one (rollback, another branch) or a snapshot in between has expired.
+   * before incremental checks, a size setting changed, more than {@value
+   * #MAX_INCREMENTAL_SNAPSHOTS} new snapshots, or the previous snapshot is not an ancestor of this
+   * one (rollback, another branch) or a snapshot in between has expired.
    */
-  static List<Snapshot> incrementalPath(
-      Table table, Snapshot snapshot, TableHealth previous, HealthCounts fresh, long now) {
-    if (previous == null
-        || !previous.counts().sameSizes(fresh)
-        || now - previous.lastFullScanAt() >= FULL_SCAN_INTERVAL_MS) {
+  private static List<Snapshot> newSnapshots(
+      Table table, Snapshot snapshot, TableHealth previous, HealthCounts fresh) {
+    if (previous == null || !previous.counts().sameSizes(fresh)) {
       return null;
     }
     List<Snapshot> newSnapshots = new ArrayList<>();

@@ -23,6 +23,7 @@ package io.olake.fusion.server.scheduler.inline;
 import io.olake.fusion.FusionTable;
 import io.olake.fusion.TableFormat;
 import io.olake.fusion.TableRuntime;
+import io.olake.fusion.config.OptimizingConfig;
 import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.health.PartitionRows;
 import io.olake.fusion.server.health.TableHealthCalculator;
@@ -242,28 +243,54 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
     // 3. work the health out
     long tableId = runtime.getTableIdentifier().getId();
-    PartitionRows partitions = store.rowsOf(tableId);
     bestEffort("update pending input", runtime, () -> updatePendingInput(runtime, table, snapshot));
     TableHealth health =
-        TableHealthCalculator.calculate(
-            table.table(),
-            snapshot,
-            runtime.getOptimizingConfig(),
-            mustOlderThan,
-            minCount,
-            now,
-            last,
-            partitions);
+        checkNewSnapshots(runtime, table.table(), snapshot, last, mustOlderThan, minCount, now);
 
-    // 4. store it: the partition counts with a history row first, in one transaction (a failure
-    // leaves them and the last health as they were), then the table summary, and health-after of
-    // the runs waiting for it
-    store.save(tableId, partitions, snapshot, health);
+    // 4. store the latest in the table summary, and as health-after of the runs waiting for it
     runtime.setTableHealth(health);
     // a scheduled check too when there is a new snapshot: the on-demand check after a run can be
     // lost, e.g. in a restart
     if (onDemand || last == null || last.snapshotId() != health.snapshotId()) {
       bestEffort("record health after runs", runtime, () -> store.recordAfter(tableId, health));
+    }
+    return health;
+  }
+
+  /**
+   * Works out and stores the health of every snapshot since the last check, oldest first, each from
+   * the one before it. Each is stored with its partition counts in one transaction; a failure
+   * part-way leaves the last health as it was, and the next check scans in full.
+   *
+   * @return the health at {@code current}
+   */
+  private TableHealth checkNewSnapshots(
+      DefaultTableRuntime runtime,
+      Table table,
+      Snapshot current,
+      TableHealth last,
+      long mustOlderThan,
+      int minCount,
+      long now) {
+    long tableId = runtime.getTableIdentifier().getId();
+    OptimizingConfig config = runtime.getOptimizingConfig();
+    TableHealth health = last;
+    // a later time for each: the last checked snapshot is the row with the latest one
+    long checkedAt = now;
+    for (Snapshot snapshot : TableHealthCalculator.snapshotsToCheck(table, current, config, last)) {
+      PartitionRows partitions = store.rowsOf(tableId);
+      health =
+          TableHealthCalculator.calculate(
+              table,
+              snapshot,
+              config,
+              mustOlderThan,
+              minCount,
+              checkedAt++,
+              health,
+              partitions,
+              snapshot == current);
+      store.save(tableId, partitions, snapshot, health);
     }
     return health;
   }

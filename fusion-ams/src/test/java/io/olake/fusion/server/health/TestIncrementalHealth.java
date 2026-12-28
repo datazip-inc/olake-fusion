@@ -91,6 +91,10 @@ public class TestIncrementalHealth {
 
   private TableHealth calculate(TableHealth previous) {
     table.refresh();
+    return calculate(previous, table.currentSnapshot());
+  }
+
+  private TableHealth calculate(TableHealth previous, Snapshot snapshot) {
     long now = System.currentTimeMillis();
     PartitionRows rows =
         new PartitionRows(
@@ -104,7 +108,15 @@ public class TestIncrementalHealth {
             });
     TableHealth health =
         TableHealthCalculator.calculate(
-            table, table.currentSnapshot(), config, now - TTL, 1, now, previous, rows);
+            table,
+            snapshot,
+            config,
+            now - TTL,
+            1,
+            now,
+            previous,
+            rows,
+            snapshot.snapshotId() == table.currentSnapshot().snapshotId());
     if (rows.replacesAll()) {
       stored.clear();
     }
@@ -159,6 +171,58 @@ public class TestIncrementalHealth {
     assertSameCounts(full.counts(), incremental.counts());
     Assert.assertEquals(full.score(), incremental.score());
     return incremental;
+  }
+
+  private List<Snapshot> snapshotsToCheck(TableHealth previous) {
+    table.refresh();
+    return TableHealthCalculator.snapshotsToCheck(table, table.currentSnapshot(), config, previous);
+  }
+
+  @Test
+  public void everySnapshotSinceTheLastCheckIsChecked() {
+    append(0, 5);
+    TableHealth first = calculate(null);
+    for (int i = 1; i <= 4; i++) {
+      append(i * 100, 5);
+    }
+
+    List<Snapshot> toCheck = snapshotsToCheck(first);
+    Assert.assertEquals(4, toCheck.size());
+    TableHealth health = first;
+    for (int i = 0; i < toCheck.size(); i++) {
+      health = calculate(health, toCheck.get(i));
+      Assert.assertEquals(toCheck.get(i).snapshotId(), health.snapshotId());
+      Assert.assertEquals("one more file each", i + 2, health.counts().getDataFiles());
+      Assert.assertEquals("no full scan", first.lastFullScanAt(), health.lastFullScanAt());
+    }
+    Assert.assertEquals(table.currentSnapshot().snapshotId(), health.snapshotId());
+    TableHealth full = calculate(null);
+    assertSameCounts(full.counts(), health.counts());
+    Assert.assertEquals(full.score(), health.score());
+
+    Assert.assertEquals("nothing new: the current one", 1, snapshotsToCheck(full).size());
+    Assert.assertEquals("first check: the current one", 1, snapshotsToCheck(null).size());
+  }
+
+  @Test
+  public void theDailyFullScanIsDoneOnlyAtTheLatestSnapshot() {
+    append(0, 5);
+    TableHealth first = calculate(null);
+    long dayAgo = System.currentTimeMillis() - TableHealthCalculator.FULL_SCAN_INTERVAL_MS;
+    TableHealth health = fullScanAt(first, dayAgo);
+    for (int i = 1; i <= 5; i++) {
+      append(i * 100, 5);
+    }
+
+    List<Snapshot> toCheck = snapshotsToCheck(health);
+    Assert.assertEquals("every new snapshot gets a point", 5, toCheck.size());
+    for (Snapshot snapshot : toCheck.subList(0, 4)) {
+      health = calculate(health, snapshot);
+      Assert.assertEquals("no full scan yet", dayAgo, health.lastFullScanAt());
+    }
+    health = calculate(health, toCheck.get(4));
+    Assert.assertTrue("full scan at the latest", health.lastFullScanAt() > dayAgo);
+    Assert.assertEquals(6, health.counts().getDataFiles());
   }
 
   // one file of tiny rows in the day partition

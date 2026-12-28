@@ -130,6 +130,36 @@ public class TestHealthHistoryApi extends HealthApiTestBase {
   }
 
   @Test
+  public void everySnapshotBetweenTwoChecksGetsAPoint() {
+    Table table = createTable("demo", "events");
+    append(table, 0, 1, 10);
+    check("demo", "events");
+    append(table, 100, 4, 10); // one commit per file
+    TableHealth latest = check("demo", "events", false);
+
+    List<String> points = new ArrayList<>();
+    get(EVENTS + "/health-history")
+        .result()
+        .get("points")
+        .forEach(p -> points.add(p.get("snapshotId").asText()));
+    List<String> commits = new ArrayList<>();
+    load("demo", "events").snapshots().forEach(s -> commits.add(String.valueOf(s.snapshotId())));
+    Assert.assertEquals(5, points.size());
+    Assert.assertEquals("a point for every commit, oldest first", commits, points);
+
+    JsonNode health = get(EVENTS + "/details").result().get("health");
+    Assert.assertEquals("the latest", commits.get(4), health.get("snapshotId").asText());
+    Assert.assertEquals(latest.score(), health.get("score").asInt());
+    Assert.assertEquals(5, health.get("table").get("dataFiles").asLong());
+
+    // the next check carries on from the last of them
+    append(table, 1000, 1, 10);
+    TableHealth next = check("demo", "events", false);
+    Assert.assertEquals("no full scan", latest.lastFullScanAt(), next.lastFullScanAt());
+    Assert.assertEquals(6, next.counts().getDataFiles());
+  }
+
+  @Test
   public void checkingTheSameSnapshotAgainAddsNoPoint() {
     append(createTable("demo", "events"), 0, 2, 10);
     check("demo", "events");
