@@ -172,6 +172,22 @@ public interface TableProcessMapper {
       @Param("startedAfter") Long startedAfter,
       @Param("processId") Long processId);
 
+  /**
+   * The process type of one compaction or snapshot expiry run, or null when neither has this id. An
+   * expiry run has process type {@value SnapshotExpiryProcessMapper#PROCESS_TYPE}. If both have the
+   * id, the compaction run wins.
+   */
+  @Select(
+      "SELECT process_type FROM ("
+          + "SELECT process_type, 0 AS priority FROM table_process WHERE process_id = #{processId}"
+          + " UNION ALL "
+          + "SELECT '"
+          + SnapshotExpiryProcessMapper.PROCESS_TYPE
+          + "' AS process_type, 1 AS priority"
+          + " FROM snapshot_expiry_process WHERE process_id = #{processId}"
+          + ") processes ORDER BY priority LIMIT 1")
+  String getProcessTypeWithSnapshotExpiry(@Param("processId") long processId);
+
   @Select(
       "SELECT max(process_id) FROM table_process "
           + "WHERE table_id in (#{tables::number[]}) "

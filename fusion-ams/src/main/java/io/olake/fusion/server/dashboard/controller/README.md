@@ -32,7 +32,7 @@ terminal, logs, login and API tokens, overview, settings and a few small ones.
 | `OptimizerGroupController` | Optimizer groups (resource groups), optimizers per group, tables per group, scale out | `OptimizerManager`, `TableManager`, `Containers` |
 | `OptimizerController` | Create an optimizer from a body (`POST /optimize/optimizers`) and release one by `jobId` | `OptimizerManager`, `Containers`, `AbstractOptimizerContainer` |
 | `TerminalController` | SQL terminal: submit a script, read logs and results, stop, examples | `TerminalManager`, `SqlExample` |
-| `LogController` | Read Spark compaction logs of one optimizing process from disk, as JSON or as a download; the JSON includes the process type | Local file system under `LOG_DIR`, `TableProcessMapper`, `SnapshotExpiryProcessMapper` |
+| `LogController` | Read Spark compaction logs of one optimizing process from disk, as JSON or as a download; the JSON includes the process type | Local file system under `LOG_DIR`, `TableProcessMapper` |
 | `LoginController` | Password login, current user, logout | `PasswdAuthenticationProvider` (via `HttpAuthenticationFactory`) |
 | `ApiTokenController` | Create, list, delete API tokens; compute and **check** request signatures | `APITokenManager`, `ParamSignatureCalculator` |
 | `OverviewController` | Overview summary, history and top tables, from the cache in `OverviewManager` | `OverviewManager` |

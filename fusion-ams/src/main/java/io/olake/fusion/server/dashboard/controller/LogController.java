@@ -27,7 +27,6 @@ import io.olake.fusion.server.optimizing.LogWriter;
 import io.olake.fusion.server.persistence.PersistentBase;
 import io.olake.fusion.server.persistence.mapper.SnapshotExpiryProcessMapper;
 import io.olake.fusion.server.persistence.mapper.TableProcessMapper;
-import io.olake.fusion.server.process.TableProcessMeta;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -141,7 +140,8 @@ public class LogController extends PersistentBase {
   /**
    * Returns the process type of an optimizing process: {@code MINOR}, {@code MAJOR} or {@code FULL}
    * for a compaction run, {@link SnapshotExpiryProcessMapper#PROCESS_TYPE} for a snapshot expiry
-   * run, or {@code null} when no process with this id exists.
+   * run. Returns {@code null} when no process with this id exists or the lookup fails, so the logs
+   * stay readable without the database.
    */
   private String getProcessType(String processId) {
     long id;
@@ -150,13 +150,12 @@ public class LogController extends PersistentBase {
     } catch (NumberFormatException e) {
       return null;
     }
-    TableProcessMeta meta = getAs(TableProcessMapper.class, mapper -> mapper.getProcessMeta(id));
-    if (meta != null) {
-      return meta.getProcessType();
+    try {
+      return getAs(TableProcessMapper.class, mapper -> mapper.getProcessTypeWithSnapshotExpiry(id));
+    } catch (RuntimeException e) {
+      LOG.warn("Failed to read the process type of process {}", processId, e);
+      return null;
     }
-    int expiryRuns =
-        getAs(SnapshotExpiryProcessMapper.class, mapper -> mapper.countByProcessId(id));
-    return expiryRuns > 0 ? SnapshotExpiryProcessMapper.PROCESS_TYPE : null;
   }
 
   public void getProcessLogs(Context ctx) {
