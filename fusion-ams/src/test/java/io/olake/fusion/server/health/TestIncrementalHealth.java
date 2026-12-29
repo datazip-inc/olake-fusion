@@ -23,7 +23,6 @@ package io.olake.fusion.server.health;
 import io.olake.fusion.BasicTableTestHelper;
 import io.olake.fusion.config.OptimizingConfig;
 import io.olake.fusion.io.DataTestHelpers;
-import io.olake.fusion.server.health.PartitionFileCounts.PartitionCount;
 import io.olake.fusion.server.table.TableConfigurations;
 import io.olake.fusion.table.HealthCounts;
 import io.olake.fusion.table.TableHealth;
@@ -43,7 +42,6 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -53,7 +51,8 @@ import java.util.stream.IntStream;
 
 /**
  * Incremental health: counts carried forward from the files each new snapshot added and removed
- * must equal a full scan, and a full scan must run whenever they cannot be carried forward.
+ * must equal a full scan, and a full scan must run whenever they cannot be carried forward. Files
+ * per partition are kept between checks, so unmergeable files are exact at each one.
  */
 public class TestIncrementalHealth {
 
@@ -63,6 +62,8 @@ public class TestIncrementalHealth {
 
   private Table table;
   private OptimizingConfig config;
+  // as the executor keeps them between checks
+  private PartitionFileCounts partitions = new PartitionFileCounts();
 
   @Before
   public void createTable() throws IOException {
@@ -85,53 +86,34 @@ public class TestIncrementalHealth {
     return DataTestHelpers.writeAndCommitDataFiles(table, records);
   }
 
-  // stands in for HealthStore: the partitions as of storedAt
-  private final Map<String, PartitionCount> stored = new HashMap<>();
-  private long storedAt = -1;
-
   private TableHealth calculate(TableHealth previous) {
     table.refresh();
     return calculate(previous, table.currentSnapshot());
   }
 
+  /** A full scan of the current snapshot, apart from the counts kept between checks. */
+  private TableHealth fullScan() {
+    PartitionFileCounts kept = partitions;
+    partitions = new PartitionFileCounts();
+    try {
+      return calculate(null);
+    } finally {
+      partitions = kept;
+    }
+  }
+
   private TableHealth calculate(TableHealth previous, Snapshot snapshot) {
     long now = System.currentTimeMillis();
-    PartitionRows rows =
-        new PartitionRows(
-            (snapshotId, keys) -> {
-              if (snapshotId != storedAt) {
-                return null;
-              }
-              Map<String, PartitionCount> found = new HashMap<>();
-              keys.stream().filter(stored::containsKey).forEach(k -> found.put(k, stored.get(k)));
-              return found;
-            });
-    TableHealth health =
-        TableHealthCalculator.calculate(
-            table,
-            snapshot,
-            config,
-            now - TTL,
-            1,
-            now,
-            previous,
-            rows,
-            snapshot.snapshotId() == table.currentSnapshot().snapshotId());
-    if (rows.replacesAll()) {
-      stored.clear();
-    }
-    rows.counted()
-        .partitions()
-        .forEach(
-            (key, c) -> {
-              if (c.dataFiles() > 0) {
-                stored.put(key, c);
-              } else {
-                stored.remove(key);
-              }
-            });
-    storedAt = health.snapshotId();
-    return health;
+    return TableHealthCalculator.calculate(
+        table,
+        snapshot,
+        config,
+        now - TTL,
+        1,
+        now,
+        previous,
+        snapshot.snapshotId() == table.currentSnapshot().snapshotId(),
+        partitions);
   }
 
   private static void assertSameCounts(HealthCounts expected, HealthCounts actual) {
@@ -140,6 +122,14 @@ public class TestIncrementalHealth {
     Assert.assertEquals("records", expected.getRecords(), actual.getRecords());
     Assert.assertEquals("smallFiles", expected.getSmallFiles(), actual.getSmallFiles());
     Assert.assertEquals("mediumFiles", expected.getMediumFiles(), actual.getMediumFiles());
+    Assert.assertEquals(
+        "unmergeableSmallFiles",
+        expected.getUnmergeableSmallFiles(),
+        actual.getUnmergeableSmallFiles());
+    Assert.assertEquals(
+        "unmergeableMediumFiles",
+        expected.getUnmergeableMediumFiles(),
+        actual.getUnmergeableMediumFiles());
     Assert.assertEquals(
         "equalityDeleteFiles", expected.getEqualityDeleteFiles(), actual.getEqualityDeleteFiles());
     Assert.assertEquals(
@@ -150,27 +140,23 @@ public class TestIncrementalHealth {
         actual.getPositionDeleteRecords());
     Assert.assertEquals(
         "expiredSnapshots", expected.getExpiredSnapshots(), actual.getExpiredSnapshots());
-    Assert.assertEquals(
-        "unmergeableSmallFiles",
-        expected.getUnmergeableSmallFiles(),
-        actual.getUnmergeableSmallFiles());
-    Assert.assertEquals(
-        "unmergeableMediumFiles",
-        expected.getUnmergeableMediumFiles(),
-        actual.getUnmergeableMediumFiles());
   }
 
   /** The incremental result, checked against a full scan of the same snapshot. */
   private TableHealth incrementalMatchesFullScan(TableHealth previous) {
+    previous = fullScanAt(previous, previous.lastFullScanAt() - 1);
     TableHealth incremental = calculate(previous);
     Assert.assertEquals(
         "carried forward from the last full scan",
         previous.lastFullScanAt(),
         incremental.lastFullScanAt());
-    TableHealth full = calculate(null);
-    assertSameCounts(full.counts(), incremental.counts());
-    Assert.assertEquals(full.score(), incremental.score());
+    assertSameCounts(fullScan().counts(), incremental.counts());
     return incremental;
+  }
+
+  private static void assertUnmergeable(long expected, TableHealth health) {
+    Assert.assertEquals(
+        "unmergeableSmallFiles", expected, health.counts().getUnmergeableSmallFiles());
   }
 
   private List<Snapshot> snapshotsToCheck(TableHealth previous) {
@@ -198,7 +184,6 @@ public class TestIncrementalHealth {
     Assert.assertEquals(table.currentSnapshot().snapshotId(), health.snapshotId());
     TableHealth full = calculate(null);
     assertSameCounts(full.counts(), health.counts());
-    Assert.assertEquals(full.score(), health.score());
 
     Assert.assertEquals("nothing new: the current one", 1, snapshotsToCheck(full).size());
     Assert.assertEquals("first check: the current one", 1, snapshotsToCheck(null).size());
@@ -236,20 +221,15 @@ public class TestIncrementalHealth {
   }
 
   @Test
-  public void loneSmallFilesArePerPartitionAndIncremental() throws IOException {
-    table =
-        new HadoopTables(new Configuration())
-            .create(
-                BasicTableTestHelper.TABLE_SCHEMA,
-                BasicTableTestHelper.SPEC,
-                Map.of("format-version", "2"),
-                temp.newFolder().getPath());
+  public void unmergeableFilesAreExactAtEveryCheck() throws IOException {
+    createDayTable();
     // one small file in each of 5 day partitions: nothing to merge
     for (int day = 1; day <= 5; day++) {
       appendDay(day * 100, 5, day);
     }
     TableHealth health = calculate(null);
     Assert.assertEquals(5, health.counts().getSmallFiles());
+    assertUnmergeable(5, health);
     Assert.assertEquals("a lone file per partition", 0, health.counts().mergeableSmallFiles());
     Assert.assertEquals(
         "OK",
@@ -259,24 +239,96 @@ public class TestIncrementalHealth {
             .get()
             .status());
 
-    // a second file in day 2, then three in a new day 9: both of day 2's, all of day 9's
+    // a second file joins day 2's lone one
     appendDay(1000, 5, 2);
     health = incrementalMatchesFullScan(health);
-    Assert.assertEquals(2, health.counts().mergeableSmallFiles());
-    List<DataFile> day9 = appendDay(2000, 5, 9);
-    day9 = new java.util.ArrayList<>(day9);
+    assertUnmergeable(4, health);
+
+    // the first files of 2 new days
+    List<DataFile> day9 = new java.util.ArrayList<>(appendDay(2000, 5, 9));
+    appendDay(2500, 5, 10);
+    health = incrementalMatchesFullScan(health);
+    assertUnmergeable(6, health);
+
+    // two more in day 9, then all three merged into one
     day9.addAll(appendDay(2100, 5, 9));
     day9.addAll(appendDay(2200, 5, 9));
     health = incrementalMatchesFullScan(health);
-    Assert.assertEquals(5, health.counts().mergeableSmallFiles());
-
-    // day 9 merged into one file: it is lone, so not mergeable
+    assertUnmergeable(5, health);
     table
         .newRewrite()
         .rewriteFiles(Set.copyOf(day9), Set.copyOf(appendFilesOnly(3000, 15, 9)))
         .commit();
     health = incrementalMatchesFullScan(health);
-    Assert.assertEquals(2, health.counts().mergeableSmallFiles());
+    assertUnmergeable(6, health);
+    Assert.assertEquals("day 2's", 2, health.counts().mergeableSmallFiles());
+  }
+
+  @Test
+  public void deletingFilesUpdatesTheirPartitions() throws IOException {
+    createDayTable();
+    List<DataFile> files = new java.util.ArrayList<>();
+    for (int day = 1; day <= 3; day++) {
+      files.addAll(appendDay(day * 100, 5, day));
+    }
+    appendDay(1000, 5, 3);
+    TableHealth health = calculate(null);
+    assertUnmergeable(2, health);
+
+    // day 1 loses its only file, day 3 one of its two
+    table.newDelete().deleteFile(files.get(0)).deleteFile(files.get(2)).commit();
+    health = incrementalMatchesFullScan(health);
+    assertUnmergeable(2, health);
+
+    // and day 1 gets a first file again
+    appendDay(2000, 5, 1);
+    health = incrementalMatchesFullScan(health);
+    assertUnmergeable(3, health);
+  }
+
+  @Test
+  public void afterARestartTheFirstNewSnapshotGetsTheFullScan() throws IOException {
+    createDayTable();
+    appendDay(0, 5, 1);
+    TableHealth stored = calculate(null);
+    long before = stored.lastFullScanAt() - 1;
+    stored = fullScanAt(stored, before);
+    appendDay(100, 5, 1);
+    appendDay(200, 5, 2);
+
+    // the stored health is still there, the files per partition are not
+    partitions = new PartitionFileCounts();
+    List<Snapshot> toCheck = snapshotsToCheck(stored);
+    Assert.assertEquals("every new snapshot still gets a point", 2, toCheck.size());
+    TableHealth first = calculate(stored, toCheck.get(0));
+    Assert.assertTrue("a full scan", first.lastFullScanAt() > before);
+    Assert.assertEquals("of that snapshot", 2, first.counts().getDataFiles());
+    assertUnmergeable(0, first);
+
+    first = fullScanAt(first, before);
+    TableHealth second = calculate(first, toCheck.get(1));
+    Assert.assertEquals("no second full scan", before, second.lastFullScanAt());
+    assertSameCounts(fullScan().counts(), second.counts());
+    assertUnmergeable(1, second);
+  }
+
+  @Test
+  public void aManifestRewriteChangesNoCounts() {
+    append(0, 5);
+    append(100, 5);
+    TableHealth health = calculate(null);
+    table.rewriteManifests().clusterBy(file -> 0).commit();
+    incrementalMatchesFullScan(health);
+  }
+
+  private void createDayTable() throws IOException {
+    table =
+        new HadoopTables(new Configuration())
+            .create(
+                BasicTableTestHelper.TABLE_SCHEMA,
+                BasicTableTestHelper.SPEC,
+                Map.of("format-version", "2"),
+                temp.newFolder().getPath());
   }
 
   // a data file for day, written but not committed

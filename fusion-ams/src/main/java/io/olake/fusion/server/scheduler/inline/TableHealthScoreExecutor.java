@@ -25,7 +25,7 @@ import io.olake.fusion.TableFormat;
 import io.olake.fusion.TableRuntime;
 import io.olake.fusion.config.OptimizingConfig;
 import io.olake.fusion.server.health.HealthStore;
-import io.olake.fusion.server.health.PartitionRows;
+import io.olake.fusion.server.health.PartitionFileCounts;
 import io.olake.fusion.server.health.TableHealthCalculator;
 import io.olake.fusion.server.optimizing.OptimizingStatus;
 import io.olake.fusion.server.optimizing.maintainer.TableMaintainerFactory;
@@ -54,15 +54,17 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>A check works the health out again when the table's current snapshot changed (from the files
  * the new snapshots added and removed), when the count of snapshots past the keep time changed, and
- * once a day with a full scan of every manifest. Otherwise it only moves the stored health's
+ * with a full scan of every manifest once a day. Otherwise it only moves the stored health's
  * checkedAt.
  *
  * <p>A table is checked once at a time. Checks come from the schedule, and are asked for on demand
  * after a run and by a refresh; a scheduled check is skipped while another runs, an on-demand one
  * waits for it.
  *
- * <p>A table without a stored health gets a full scan on its first check. First checks after a
- * start are spread over {@link #START_SPREAD_MS}; a table added later is not held back by that.
+ * <p>A table without a stored health gets a full scan on its first check, and every table one at
+ * its first new snapshot after a start, as files per partition are only in memory. First checks
+ * after a start are spread over {@link #START_SPREAD_MS}; a table added later is not held back by
+ * that.
  */
 public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
@@ -78,6 +80,8 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
   private final HealthStore store;
   // table id → the check running for it, so a table is checked once at a time
   private final Map<Long, ReentrantLock> locks = new ConcurrentHashMap<>();
+  // table id → its files per partition, at the snapshot of its stored health
+  private final Map<Long, PartitionFileCounts> partitionCounts = new ConcurrentHashMap<>();
   // table id → the on-demand check of it not started yet, so asking twice costs one check
   private final Map<Long, CompletableFuture<TableHealth>> onDemandChecks =
       new ConcurrentHashMap<>();
@@ -184,23 +188,8 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
   @Override
   public void handleTableRemoved(TableRuntime tableRuntime) {
-    // after a check that is running, which would store the partitions again; on this executor's
-    // threads, so the table sync does not wait for it
-    submit(() -> forget(tableRuntime));
-  }
-
-  private void forget(TableRuntime tableRuntime) {
-    long tableId = tableRuntime.getTableIdentifier().getId();
-    ReentrantLock lock = lockOf(tableRuntime);
-    lock.lock();
-    try {
-      store.delete(tableId);
-    } catch (Exception e) {
-      logger.warn("Failed to delete health partitions of table {}", tableId, e);
-    } finally {
-      locks.remove(tableId, lock);
-      lock.unlock();
-    }
+    locks.remove(tableRuntime.getTableIdentifier().getId());
+    partitionCounts.remove(tableRuntime.getTableIdentifier().getId());
   }
 
   // ---- the check ----
@@ -244,11 +233,17 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
     // 3. work the health out
     long tableId = runtime.getTableIdentifier().getId();
     bestEffort("update pending input", runtime, () -> updatePendingInput(runtime, table, snapshot));
+    // taken out while they change, and put back once the health they belong to is stored: after a
+    // failure they are gone, and the next check does a full scan
+    PartitionFileCounts taken = partitionCounts.remove(tableId);
+    PartitionFileCounts partitions = taken == null ? new PartitionFileCounts() : taken;
     TableHealth health =
-        checkNewSnapshots(runtime, table.table(), snapshot, last, mustOlderThan, minCount, now);
+        checkNewSnapshots(
+            runtime, table.table(), snapshot, last, mustOlderThan, minCount, now, partitions);
 
     // 4. store the latest in the table summary, and as health-after of the runs waiting for it
     runtime.setTableHealth(health);
+    partitionCounts.put(tableId, partitions);
     // a scheduled check too when there is a new snapshot: the on-demand check after a run can be
     // lost, e.g. in a restart
     if (onDemand || last == null || last.snapshotId() != health.snapshotId()) {
@@ -259,8 +254,8 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
 
   /**
    * Works out and stores the health of every snapshot since the last check, oldest first, each from
-   * the one before it. Each is stored with its partition counts in one transaction; a failure
-   * part-way leaves the last health as it was, and the next check scans in full.
+   * the one before it. A failure part-way leaves the last health as it was, and the next check
+   * starts from it again.
    *
    * @return the health at {@code current}
    */
@@ -271,14 +266,12 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
       TableHealth last,
       long mustOlderThan,
       int minCount,
-      long now) {
+      long now,
+      PartitionFileCounts partitions) {
     long tableId = runtime.getTableIdentifier().getId();
     OptimizingConfig config = runtime.getOptimizingConfig();
     TableHealth health = last;
-    // a later time for each: the last checked snapshot is the row with the latest one
-    long checkedAt = now;
     for (Snapshot snapshot : TableHealthCalculator.snapshotsToCheck(table, current, config, last)) {
-      PartitionRows partitions = store.rowsOf(tableId);
       health =
           TableHealthCalculator.calculate(
               table,
@@ -286,11 +279,11 @@ public class TableHealthScoreExecutor extends PeriodicTableScheduler {
               config,
               mustOlderThan,
               minCount,
-              checkedAt++,
+              now,
               health,
-              partitions,
-              snapshot == current);
-      store.save(tableId, partitions, snapshot, health);
+              snapshot == current,
+              partitions);
+      store.save(tableId, snapshot, health);
     }
     return health;
   }

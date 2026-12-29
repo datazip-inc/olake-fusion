@@ -100,10 +100,13 @@ public class TableHealthCalculator {
 
   /**
    * Works out the table's health at {@code snapshot}. When {@code previous} can be carried forward
-   * (see {@link #incrementalPath}), only the manifests the new snapshots wrote are read, and the
-   * stored partitions they touched; otherwise every manifest is. {@code partitions} holds the
-   * partitions counted, to store after. The daily full scan is done only at the {@code latest}
-   * snapshot, so the ones before it are still counted from {@code previous}.
+   * (see {@link #incrementalPath}), only the manifests the new snapshots wrote are read; otherwise
+   * every manifest is. The daily full scan is done only at the {@code latest} snapshot, so the ones
+   * before it are still counted from {@code previous}.
+   *
+   * @param partitions the table's files per partition at {@code previous}, moved on to {@code
+   *     snapshot}; a full scan fills them when they are not (a first check, or a restart). When
+   *     this throws they are half updated: drop them
    */
   public static TableHealth calculate(
       Table table,
@@ -113,8 +116,8 @@ public class TableHealthCalculator {
       int minCount,
       long now,
       TableHealth previous,
-      PartitionRows partitions,
-      boolean latest) {
+      boolean latest,
+      PartitionFileCounts partitions) {
     HealthCounts fresh = emptyCounts(config);
     HealthCounts counts = null;
     long lastFullScanAt = now;
@@ -122,8 +125,8 @@ public class TableHealthCalculator {
         latest
             ? incrementalPath(table, snapshot, previous, fresh, now)
             : newSnapshots(table, snapshot, previous, fresh);
-    if (newSnapshots != null) {
-      counts = addOn(previous.counts().copy(), table, previous, newSnapshots, partitions);
+    if (newSnapshots != null && partitions.isFilled()) {
+      counts = addOn(previous.counts().copy(), partitions, table, newSnapshots);
       lastFullScanAt = previous.lastFullScanAt();
     }
     boolean incremental = counts != null;
@@ -186,38 +189,36 @@ public class TableHealthCalculator {
 
   /**
    * Adds on the files each new snapshot added and removed; reads only the manifests those snapshots
-   * wrote, and the stored partitions they touched ({@link PartitionRows#addOn}). Returns null when
-   * a full scan is needed.
+   * wrote. Returns null when a count goes below zero, which only drift causes, so a full scan is
+   * needed.
    */
   private static HealthCounts addOn(
       HealthCounts counts,
+      PartitionFileCounts partitions,
       Table table,
-      TableHealth previous,
-      List<Snapshot> newSnapshots,
-      PartitionRows partitions) {
-    PartitionFileCounts change = new PartitionFileCounts();
+      List<Snapshot> newSnapshots) {
     for (Snapshot s : newSnapshots) {
       if (onlyRewroteManifests(s)) {
         continue;
       }
       for (DataFile file : s.addedDataFiles(table.io())) {
         counts.add(file, 1);
-        change.add(table, counts, file, 1);
+        partitions.add(table, counts, file, 1);
       }
       for (DataFile file : s.removedDataFiles(table.io())) {
         counts.add(file, -1);
-        change.add(table, counts, file, -1);
+        partitions.add(table, counts, file, -1);
       }
       s.addedDeleteFiles(table.io()).forEach(file -> counts.add(file, 1));
       s.removedDeleteFiles(table.io()).forEach(file -> counts.add(file, -1));
     }
-    if (counts.anyNegative()
-        || !partitions.addOn(change, previous.snapshotId(), counts)
-        || counts.anyNegative()) {
+    if (counts.anyNegative() || partitions.anyNegative()) {
       LOG.warn(
           "Incremental health counts of {} cannot be added on; scanning in full", table.name());
       return null;
     }
+    counts.setUnmergeableFiles(
+        partitions.unmergeableSmallFiles(), partitions.unmergeableMediumFiles());
     return counts;
   }
 
@@ -237,12 +238,12 @@ public class TableHealthCalculator {
   }
 
   /**
-   * Counts every live file of the snapshot, and the data files of each partition, which replace the
-   * stored ones: reads all of its data and delete manifests.
+   * Counts every live file of the snapshot, and fills {@code partitions}: reads all of its data and
+   * delete manifests.
    */
-  static HealthCounts scan(
-      Table table, Snapshot snapshot, HealthCounts counts, PartitionRows rows) {
-    PartitionFileCounts partitions = new PartitionFileCounts();
+  private static HealthCounts scan(
+      Table table, Snapshot snapshot, HealthCounts counts, PartitionFileCounts partitions) {
+    partitions.clear();
     for (ManifestFile manifest : snapshot.dataManifests(table.io())) {
       try (ManifestReader<DataFile> reader =
           ManifestFiles.read(manifest, table.io(), table.specs())) {
@@ -264,7 +265,9 @@ public class TableHealthCalculator {
         throw new UncheckedIOException(e);
       }
     }
-    rows.replaceAll(partitions, counts);
+    partitions.setFilled();
+    counts.setUnmergeableFiles(
+        partitions.unmergeableSmallFiles(), partitions.unmergeableMediumFiles());
     return counts;
   }
 

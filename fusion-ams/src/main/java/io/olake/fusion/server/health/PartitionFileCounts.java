@@ -21,106 +21,86 @@
 package io.olake.fusion.server.health;
 
 import io.olake.fusion.table.HealthCounts;
+import org.apache.amoro.shade.guava32.com.google.common.hash.Hashing;
 import org.apache.iceberg.DataFile;
 import org.apache.iceberg.Table;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
 
 /**
- * Data files per partition: all of them, small ones and medium ones. Runs merge small files with
- * small ones and medium files with medium ones, so the only one of its size in a partition (the
- * file a compaction leaves over) is not counted as one a run can merge. Holds the partitions one
- * check touched, or every partition after a full scan; {@link HealthStore} keeps them between
- * checks.
+ * Small and medium files of each partition of one table, kept in memory between checks. Runs merge
+ * small files with small ones and medium files with medium ones, so the only one of its size in a
+ * partition (the file a compaction leaves over) is not counted as one a run can merge.
+ *
+ * <p>Filled by a full scan, then updated with the files each new snapshot added and removed. Only
+ * partitions with a small or medium file have an entry, about 90 bytes each. Not thread-safe.
  */
-final class PartitionFileCounts {
+public final class PartitionFileCounts {
 
-  /** One partition's data files, small files and medium files. */
-  record PartitionCount(int dataFiles, int smallFiles, int mediumFiles) {
-    static final PartitionCount NONE = new PartitionCount(0, 0, 0);
-
-    // one data file of this size class (HealthCounts.sizeClass: 1 small, 2 medium), times sign
-    static PartitionCount of(int sizeClass, int sign) {
-      return new PartitionCount(sign, sizeClass == 1 ? sign : 0, sizeClass == 2 ? sign : 0);
-    }
-
-    PartitionCount plus(PartitionCount other) {
-      return new PartitionCount(
-          dataFiles + other.dataFiles,
-          smallFiles + other.smallFiles,
-          mediumFiles + other.mediumFiles);
-    }
-
-    boolean negative() {
-      return dataFiles < 0 || smallFiles < 0 || mediumFiles < 0;
+  private record Files(int small, int medium) {
+    Files plus(Files other) {
+      return new Files(small + other.small, medium + other.medium);
     }
   }
 
-  // partition key → its counts
-  private final Map<String, PartitionCount> partitions;
+  // hash of the partition → its files; 64 bits, so two partitions practically never share one
+  private final Map<Long, Files> partitions = new HashMap<>();
+  private boolean filled;
 
-  PartitionFileCounts() {
-    this(new HashMap<>());
+  /** False until a full scan has filled the counts, e.g. after a restart. */
+  boolean isFilled() {
+    return filled;
   }
 
-  PartitionFileCounts(Map<String, PartitionCount> partitions) {
-    this.partitions = partitions;
+  /** Starts over, for a full scan to fill. */
+  void clear() {
+    partitions.clear();
+    filled = false;
   }
 
-  /** The partition's key: spec id and partition path, e.g. {@code 1/day=2026-12-17}. */
-  static String key(Table table, DataFile file) {
-    return file.specId() + "/" + table.specs().get(file.specId()).partitionToPath(file.partition());
+  void setFilled() {
+    filled = true;
   }
 
-  /** Adds (sign 1) or removes (sign -1) a data file. */
+  /** Adds (sign 1) or removes (sign -1) a data file; one that is neither size changes nothing. */
   void add(Table table, HealthCounts limits, DataFile file, int sign) {
+    // 1 small, 2 medium
+    int sizeClass = limits.sizeClass(file.fileSizeInBytes());
+    if (sizeClass == 0) {
+      return;
+    }
+    Files change = new Files(sizeClass == 1 ? sign : 0, sizeClass == 2 ? sign : 0);
     partitions.merge(
         key(table, file),
-        PartitionCount.of(limits.sizeClass(file.fileSizeInBytes()), sign),
-        PartitionCount::plus);
+        change,
+        (files, added) -> {
+          Files sum = files.plus(added);
+          // null removes the entry
+          return sum.small() == 0 && sum.medium() == 0 ? null : sum;
+        });
   }
 
-  /**
-   * These changed partitions after the change, given the same partitions before it (a partition
-   * missing there is new); null when a count would go below zero, which only drift causes.
-   */
-  PartitionFileCounts after(PartitionFileCounts before) {
-    Map<String, PartitionCount> after = new HashMap<>();
-    for (Map.Entry<String, PartitionCount> change : partitions.entrySet()) {
-      PartitionCount now =
-          before
-              .partitions
-              .getOrDefault(change.getKey(), PartitionCount.NONE)
-              .plus(change.getValue());
-      if (now.negative()) {
-        return null;
-      }
-      after.put(change.getKey(), now);
-    }
-    return new PartitionFileCounts(after);
+  // of the spec id and partition path, e.g. 1/day=2026-12-17
+  private static long key(Table table, DataFile file) {
+    String partition =
+        file.specId() + "/" + table.specs().get(file.specId()).partitionToPath(file.partition());
+    return Hashing.murmur3_128().hashString(partition, StandardCharsets.UTF_8).asLong();
+  }
+
+  /** True when a partition has fewer than no files, which only drift causes. */
+  boolean anyNegative() {
+    return partitions.values().stream().anyMatch(f -> f.small() < 0 || f.medium() < 0);
   }
 
   /** Small files that are the only small file in their partition. */
   long unmergeableSmallFiles() {
-    return partitions.values().stream().filter(c -> c.smallFiles() == 1).count();
+    return partitions.values().stream().filter(f -> f.small() == 1).count();
   }
 
   /** Medium files that are the only medium file in their partition. */
   long unmergeableMediumFiles() {
-    return partitions.values().stream().filter(c -> c.mediumFiles() == 1).count();
-  }
-
-  Set<String> keys() {
-    return partitions.keySet();
-  }
-
-  Map<String, PartitionCount> partitions() {
-    return partitions;
-  }
-
-  boolean isEmpty() {
-    return partitions.isEmpty();
+    return partitions.values().stream().filter(f -> f.medium() == 1).count();
   }
 }

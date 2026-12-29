@@ -117,6 +117,13 @@ is checked when the last result cannot be carried forward, for example with more
 daily full scan is done at the latest, after the ones before it are checked. Errors are
 only logged as warnings. OLake-UI shows the score (`health.score`) in its table list.
 
+Unmergeable files, the only small (or medium) one in their partition, are counted from the small and
+medium files of each partition. These are kept in memory (`PartitionFileCounts`: a 64-bit hash of the
+partition and two counts, about 1.7 MB for 20,000 partitions), filled by a full scan and updated with
+the files each new snapshot added and removed, so all counts are exact at every check. They are lost
+when Fusion stops: after a start, a table gets a full scan at its first new snapshot (or refresh).
+They are also dropped when a check fails, and the next one does a full scan.
+
 An on-demand check (`checkAsync`: a second after a run commits, from `handleStatusChanged` on COMMITTING to IDLE, and by API 6, `POST …/{table}/refresh`)
 first reloads the table's metadata (a caching catalog can return an old copy) and calls
 `DefaultTableRuntime.refresh(table)`, the same refresh `TableRuntimeRefreshExecutor` does once a
@@ -150,7 +157,7 @@ method, and catch and log every `Throwable`. They re-arm on `handleConfigChanged
   the status update itself is guarded by the runtime store's lock, but the `table_process` insert in
   `markAsPending` happens before it.
 - Persisted: statuses and process rows (through `DefaultTableRuntime`), last cleanup times, health
-  score and summary. The schedule itself is in memory and rebuilt on start.
+  score and summary. In memory and rebuilt after a start: the schedule, and files per partition.
 
 ## Contracts
 
