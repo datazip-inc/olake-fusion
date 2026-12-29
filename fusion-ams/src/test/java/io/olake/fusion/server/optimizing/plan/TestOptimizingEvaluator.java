@@ -82,6 +82,7 @@ public class TestOptimizingEvaluator extends MixedTablePlanTestBase {
   @Test
   public void testFragmentFiles() {
     closeFullOptimizingInterval();
+    updateTableProperty(TableProperties.SELF_OPTIMIZING_MINOR_TRIGGER_FILE_CNT, "2");
     updateBaseHashBucket(1);
     List<DataFile> dataFiles = Lists.newArrayList();
     List<Record> newRecords =
@@ -153,6 +154,7 @@ public class TestOptimizingEvaluator extends MixedTablePlanTestBase {
 
   private void testFragmentFilesWithPartitionFilterDo(boolean isNecessary) {
     closeFullOptimizingInterval();
+    updateTableProperty(TableProperties.SELF_OPTIMIZING_MINOR_TRIGGER_CRON, "* * * * *");
     updateBaseHashBucket(1);
     List<DataFile> dataFiles = Lists.newArrayList();
     List<Record> newRecords =

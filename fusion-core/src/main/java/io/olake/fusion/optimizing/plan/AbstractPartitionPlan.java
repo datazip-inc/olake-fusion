@@ -39,7 +39,6 @@ import org.apache.iceberg.util.Pair;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -60,6 +59,8 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
   private Long fromSequence = null;
   private Long toSequence = null;
   protected final long planTime;
+
+  private final Map<DataFile, List<ContentFile<?>>> candidateFiles = Maps.newHashMap();
 
   protected final Map<DataFile, List<ContentFile<?>>> rewriteDataFiles = Maps.newHashMap();
 
@@ -139,15 +140,7 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
   public boolean addFile(DataFile dataFile, List<ContentFile<?>> deletes) {
     boolean added = evaluator().addFile(dataFile, deletes);
     if (added) {
-      if (evaluator().fileShouldRewrite(dataFile, deletes)) {
-        rewriteDataFiles.put(dataFile, deletes);
-      } else if (evaluator().isUndersizedSegmentFile(dataFile)) {
-        undersizedSegmentFiles.put(dataFile, deletes);
-      } else if (evaluator().segmentShouldRewritePos(dataFile, deletes)) {
-        rewritePosDataFiles.put(dataFile, deletes);
-      } else {
-        added = false;
-      }
+      candidateFiles.put(dataFile, deletes);
     }
     if (!added) {
       reservedDeleteFiles(deletes);
@@ -170,7 +163,41 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
         .collect(Collectors.toList());
   }
 
-  protected void beforeSplit() {}
+  /**
+   * Defines each run's work before bin packing. Evaluation still sees every candidate so run
+   * triggers and health scores do not change. Lite never merges or rewrites segment data; Medium
+   * adds high-delete segment rewrites and undersized merges; Full keeps its configured policy.
+   */
+  protected void beforeSplit() {
+    OptimizingType type = getOptimizingType();
+    rewriteDataFiles.clear();
+    undersizedSegmentFiles.clear();
+    rewritePosDataFiles.clear();
+    candidateFiles.forEach(
+        (file, deletes) -> {
+          boolean rewrite;
+          switch (type) {
+            case MINOR:
+              rewrite = evaluator().isFragmentFile(file);
+              break;
+            case MAJOR:
+              rewrite = evaluator().fileShouldRewrite(file, deletes);
+              break;
+            case FULL:
+              rewrite = evaluator().fileShouldFullOptimizing(file, deletes);
+              break;
+            default:
+              throw new IllegalArgumentException("Unsupported optimizing type: " + type);
+          }
+          if (rewrite) {
+            rewriteDataFiles.put(file, deletes);
+          } else if (type != OptimizingType.MINOR && evaluator().isUndersizedSegmentFile(file)) {
+            undersizedSegmentFiles.put(file, deletes);
+          } else {
+            deferSegmentFile(file, deletes);
+          }
+        });
+  }
 
   protected List<SplitTask> filterSplitTasks(List<SplitTask> splitTasks) {
     return splitTasks;
@@ -380,30 +407,15 @@ public abstract class AbstractPartitionPlan implements PartitionEvaluator {
     public List<SplitTask> splitTasks(int targetTaskCount) {
       List<SplitTask> results = Lists.newArrayList();
       List<FileTask> fileTasks = Lists.newArrayList();
-      if (getOptimizingType() == OptimizingType.MINOR) {
-        // MINOR (Lite) only rewrites fragment files and handles delete files; defer segment
-        // rewrites and undersized segment merges to MAJOR (Medium) or FULL runs.
-        undersizedSegmentFiles.forEach(AbstractPartitionPlan.this::deferSegmentFile);
-        Iterator<Map.Entry<DataFile, List<ContentFile<?>>>> iterator =
-            rewriteDataFiles.entrySet().iterator();
-        while (iterator.hasNext()) {
-          Map.Entry<DataFile, List<ContentFile<?>>> entry = iterator.next();
-          if (!evaluator().isFragmentFile(entry.getKey())) {
-            deferSegmentFile(entry.getKey(), entry.getValue());
-            iterator.remove();
-          }
+      // Only Medium and Full selection can populate the undersized merge group.
+      undersizedSegmentFiles.forEach(
+          (dataFile, deleteFiles) -> fileTasks.add(new FileTask(dataFile, deleteFiles, true)));
+      for (SplitTask splitTask : genSplitTasks(fileTasks)) {
+        if (splitTask.getRewriteDataFiles().size() > 1) {
+          results.add(splitTask);
+          continue;
         }
-      } else {
-        // bin-packing for undersized segment files
-        undersizedSegmentFiles.forEach(
-            (dataFile, deleteFiles) -> fileTasks.add(new FileTask(dataFile, deleteFiles, true)));
-        for (SplitTask splitTask : genSplitTasks(fileTasks)) {
-          if (splitTask.getRewriteDataFiles().size() > 1) {
-            results.add(splitTask);
-            continue;
-          }
-          disposeUndersizedSegmentFile(splitTask);
-        }
+        disposeUndersizedSegmentFile(splitTask);
       }
 
       // bin-packing for fragment file and rewrite pos data file
