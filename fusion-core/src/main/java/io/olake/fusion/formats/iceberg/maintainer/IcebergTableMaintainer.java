@@ -214,31 +214,68 @@ public class IcebergTableMaintainer implements TableMaintainer {
    * the newest, and deletes expired files when cleanup is enabled, and reports what was expired.
    */
   public SnapshotExpirySummary expireSnapshotsWithSummary(long olderThan, int minCount) {
-    table.refresh();
-    List<Snapshot> before = Lists.newArrayList(table.snapshots());
-    table
-        .expireSnapshots()
-        .retainLast(Math.max(minCount, 1))
-        .expireOlderThan(olderThan)
-        .cleanExpiredFiles(true)
-        .commit();
-    table.refresh();
-    Set<Long> remaining = new HashSet<>();
-    table.snapshots().forEach(snapshot -> remaining.add(snapshot.snapshotId()));
-    List<Snapshot> expired =
-        before.stream()
-            .filter(snapshot -> !remaining.contains(snapshot.snapshotId()))
-            .sorted(Comparator.comparingLong(Snapshot::timestampMillis))
-            .collect(Collectors.toList());
-    LOG.info(
-        "Expired {} of {} snapshots of table {} older than {}",
-        expired.size(),
-        before.size(),
+  table.refresh();
+  List<Snapshot> before = Lists.newArrayList(table.snapshots());
+  table
+      .expireSnapshots()
+      .retainLast(Math.max(minCount, 1))
+      .expireOlderThan(olderThan)
+      .cleanExpiredFiles(false)
+      .commit();
+
+  table.refresh();
+  Set<Long> remaining = new HashSet<>();
+  table.snapshots().forEach(snapshot -> remaining.add(snapshot.snapshotId()));
+  List<Snapshot> expired = before.stream()
+      .filter(snapshot -> !remaining.contains(snapshot.snapshotId()))
+      .sorted(Comparator.comparingLong(Snapshot::timestampMillis))
+      .collect(Collectors.toList());
+
+  SnapshotExpirySummary summary =
+      new SnapshotExpirySummary(before.size(), remaining.size(), expired);
+
+  try {
+    deleteExpiredSnapshotFiles(before, remaining);
+  } catch (Exception e) {
+    LOG.warn(
+        "Snapshot expiry committed for table {}, but post-commit file cleanup failed",
         table.name(),
-        DateTimeUtil.formatTimestampMillis(olderThan));
-    return new SnapshotExpirySummary(before.size(), remaining.size(), expired);
+        e);
   }
 
+  LOG.info(
+      "Expired {} of {} snapshots of table {} older than {}",
+      expired.size(),
+      before.size(),
+      table.name(),
+      DateTimeUtil.formatTimestampMillis(olderThan));
+  return summary;
+}
+private void deleteExpiredSnapshotFiles(List<Snapshot> before, Set<Long> remainingIds) {
+  Set<String> retainedFiles = new HashSet<>();
+  for (Snapshot snapshot : table.snapshots()) {
+    if (remainingIds.contains(snapshot.snapshotId())) {
+      if (snapshot.manifestListLocation() != null) {
+        retainedFiles.add(TableFileUtil.getUriPath(snapshot.manifestListLocation()));
+      }
+    }
+  }
+  if (retainedFiles.isEmpty() && !table.snapshots().isEmpty()) {
+    LOG.warn("Skipping expired file deletion for table {} because retained manifest scan is empty", table.name());
+    return;
+  }
+
+  Set<String> candidateFiles = new HashSet<>();
+  for (Snapshot snapshot : before) {
+    if (!remainingIds.contains(snapshot.snapshotId()) && snapshot.manifestListLocation() != null) {
+      candidateFiles.add(TableFileUtil.getUriPath(snapshot.manifestListLocation()));
+    }
+  }
+  candidateFiles.removeAll(retainedFiles);
+  if (!candidateFiles.isEmpty()) {
+    TableFileUtil.deleteFiles(fileIO(), candidateFiles);
+  }
+}
   @Override
   public void expireData() {
     DataExpirationConfig expirationConfig = context.getTableConfiguration().getExpiringDataConfig();
