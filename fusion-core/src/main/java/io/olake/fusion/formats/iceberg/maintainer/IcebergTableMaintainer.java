@@ -260,7 +260,7 @@ private void deleteExpiredSnapshotFiles(List<Snapshot> before, Set<Long> remaini
       }
     }
   }
-  if (retainedFiles.isEmpty() && !table.snapshots().isEmpty()) {
+  if (retainedFiles.isEmpty() && table.snapshots().iterator().hasNext()) {
     LOG.warn("Skipping expired file deletion for table {} because retained manifest scan is empty", table.name());
     return;
   }
