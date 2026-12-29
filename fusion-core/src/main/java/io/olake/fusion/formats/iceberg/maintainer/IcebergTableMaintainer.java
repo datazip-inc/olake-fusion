@@ -211,7 +211,7 @@ public class IcebergTableMaintainer implements TableMaintainer {
 
   /**
    * Expires snapshots older than {@code olderThan}, keeping at least {@code max(minCount, 1)} of
-   * the newest, without deleting any file, and reports what was expired.
+   * the newest, and deletes expired files when cleanup is enabled, and reports what was expired.
    */
   public SnapshotExpirySummary expireSnapshotsWithSummary(long olderThan, int minCount) {
     table.refresh();
@@ -231,7 +231,7 @@ public class IcebergTableMaintainer implements TableMaintainer {
             .sorted(Comparator.comparingLong(Snapshot::timestampMillis))
             .collect(Collectors.toList());
     LOG.info(
-        "Expired {} of {} snapshots of table {} older than {}, no file deleted",
+        "Expired {} of {} snapshots of table {} older than {}",
         expired.size(),
         before.size(),
         table.name(),
