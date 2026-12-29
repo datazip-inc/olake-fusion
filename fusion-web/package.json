@@ -20,7 +20,7 @@
     "pinia": "^2.1.7",
     "vue": "^3.5.42",
     "vue-clipboard3": "^2.0.0",
-    "vue-i18n": "^11.4.14",
+    "vue-i18n": "^11.4.22",
     "vue-router": "^4.3.3",
     "vue-virtual-scroller": "2.0.0-beta.8"
   },
@@ -34,14 +34,14 @@
     "sql-formatter": "^15.3.1",
     "typescript": "^5.4.5",
     "unplugin-vue-components": "^0.27.0",
-    "vite": "^6.4.4",
+    "vite": "^6.4.6",
     "vite-plugin-fake-server": "^2.1.1",
     "vite-plugin-svg-icons": "^2.0.1",
     "vite-plugin-vue-devtools": "^7.6.7",
     "vue-tsc": "^2.2.12"
   },
   "engines": {
-    "node": ">=18.18.0"
+    "node": ">=20.19.0"
   },
   "pnpm": {
     "overrides": {
@@ -60,12 +60,12 @@
       "js-yaml@4": "4.3.2",
       "lodash@<4.18.0": "^4.18.1",
       "minimatch@3": "^3.1.5",
-      "minimatch@7": "^7.4.9",
-      "minimatch@9": "^11.0.4",
-      "minimatch@10": "^11.0.4",
+      "minimatch@7": "^11.0.8",
+      "minimatch@9": "^11.0.8",
+      "minimatch@10": "^11.0.8",
       "micromatch@4": "^4.0.8",
       "path-to-regexp@6": "^6.3.0",
-      "cross-spawn@7": "^7.0.6",
+      "cross-spawn@7": "^7.1.1",
       "@babel/helpers": "^7.29.10",
       "@babel/core": "^7.29.7",
       "ajv@6": "^6.15.0",
@@ -80,7 +80,11 @@
       "picomatch@4": "^4.0.4",
       "@babel/runtime": "^7.26.10",
       "@babel/runtime-corejs3": "^7.26.10",
-      "esbuild@<0.25.0": "^0.25.0"
+      "esbuild@<0.25.0": "^0.25.0",
+      "css-what@<8.1.0": "^8.1.0",
+      "semver@5": "^5.7.3",
+      "semver@6": "^6.3.2",
+      "semver@7": "^7.8.6"
     },
     "neverBuiltDependencies": [
       "tree-sitter",
