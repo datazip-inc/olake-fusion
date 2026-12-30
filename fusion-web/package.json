@@ -14,7 +14,7 @@
   "dependencies": {
     "@ant-design/icons-vue": "7.0.1",
     "ant-design-vue": "^4.2.3",
-    "axios": "^1.18.0",
+    "axios": "^1.22.0",
     "dayjs": "^1.11.11",
     "echarts": "^6.1.0",
     "pinia": "^2.1.7",
