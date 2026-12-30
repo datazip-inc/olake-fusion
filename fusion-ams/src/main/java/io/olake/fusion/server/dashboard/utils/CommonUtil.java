@@ -20,14 +20,27 @@
 
 package io.olake.fusion.server.dashboard.utils;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.net.telnet.TelnetClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.InetAddress;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 public class CommonUtil {
   private static final Logger LOG = LoggerFactory.getLogger(CommonUtil.class);
+
+  /** A comma list query parameter as a set, blank items dropped; empty when it is absent. */
+  public static Set<String> commaList(String value) {
+    return Arrays.stream(StringUtils.defaultString(value).split(","))
+        .map(String::trim)
+        .filter(StringUtils::isNotEmpty)
+        .collect(Collectors.toCollection(LinkedHashSet::new));
+  }
 
   /**
    * @param addresses support type 127.0.0.1:2181/ddd,host2:2181,host3:2181/service or

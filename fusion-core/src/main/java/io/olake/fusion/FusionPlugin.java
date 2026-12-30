@@ -25,6 +25,8 @@ package io.olake.fusion;
  */
 public interface FusionPlugin {
 
-  /** @return plugin name */
+  /**
+   * @return plugin name
+   */
   String name();
 }

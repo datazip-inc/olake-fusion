@@ -706,8 +706,7 @@ private void deleteExpiredSnapshotFiles(List<Snapshot> before, Set<Long> remaini
               fileEntries.add(e);
             }
           });
-      fileEntries
-          .parallelStream()
+      fileEntries.parallelStream()
           .filter(e -> willNotRetain(e, expirationConfig, partitionFreshness))
           .forEach(expiredFiles::addFile);
     } catch (IOException e) {

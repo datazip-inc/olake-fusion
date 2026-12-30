@@ -18,28 +18,23 @@
  * Modified by Datazip Inc. in 2026
  */
 
-package io.olake.fusion.optimizing;
+package io.olake.fusion.table;
 
-public class HealthScoreInfo {
-  private final int smallFileScore;
-  private final int equalityDeleteScore;
-  private final int positionalDeleteScore;
-
-  public HealthScoreInfo(int smallFileScore, int equalityDeleteScore, int positionalDeleteScore) {
-    this.smallFileScore = smallFileScore;
-    this.equalityDeleteScore = equalityDeleteScore;
-    this.positionalDeleteScore = positionalDeleteScore;
-  }
-
-  public int getSmallFileScore() {
-    return smallFileScore;
-  }
-
-  public int getEqualityDeleteScore() {
-    return equalityDeleteScore;
-  }
-
-  public int getPositionalDeleteScore() {
-    return positionalDeleteScore;
-  }
-}
+/**
+ * The stored result of one health check, part of {@link TableHealth}.
+ *
+ * @param check check id, e.g. SMALL_FILES
+ * @param status OK, WARNING or CRITICAL
+ * @param value the measured value: a ratio (0-1) or, for snapshot buildup, a count
+ * @param warningLimit null when the check has no limit at that level
+ * @param criticalLimit null when the check has no limit at that level
+ * @param addedLatency latency this check adds to a query vs a clean table, e.g. 0.25 = 25% slower;
+ *     0 = none
+ */
+public record HealthCheckResult(
+    String check,
+    String status,
+    double value,
+    Double warningLimit,
+    Double criticalLimit,
+    double addedLatency) {}

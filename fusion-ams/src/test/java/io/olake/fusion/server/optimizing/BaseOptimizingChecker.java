@@ -195,7 +195,9 @@ public class BaseOptimizingChecker extends PersistentBase {
   private List<TableProcessMeta> compactionRuns(ServerTableIdentifier identifier) {
     return getAs(
             TableProcessMapper.class,
-            mapper -> mapper.listProcessMetaWithSnapshotExpiry(identifier.getId(), null, null))
+            mapper ->
+                mapper.listProcessMetaWithSnapshotExpiry(
+                    identifier.getId(), null, null, null, null))
         .stream()
         .filter(p -> !SnapshotExpiryProcessMapper.PROCESS_TYPE.equals(p.getProcessType()))
         .collect(Collectors.toList());
