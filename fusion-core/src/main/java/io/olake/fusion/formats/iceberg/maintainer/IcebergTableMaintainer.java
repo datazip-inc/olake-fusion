@@ -234,90 +234,29 @@ public class IcebergTableMaintainer implements TableMaintainer {
   SnapshotExpirySummary summary =
       new SnapshotExpirySummary(before.size(), remaining.size(), expired);
 
-  try {
-    deleteExpiredSnapshotFiles(before, remaining);
-  } catch (Exception e) {
-    LOG.warn(
-        "Snapshot expiry committed for table {}, but post-commit file cleanup failed",
-        table.name(),
-        e);
-  }
-
-  LOG.info(
-      "Expired {} of {} snapshots of table {} older than {}",
-      expired.size(),
-      before.size(),
-      table.name(),
-      DateTimeUtil.formatTimestampMillis(olderThan));
-  return summary;
-}
-private void deleteExpiredSnapshotFiles(List<Snapshot> before, Set<Long> remainingIds) {
-  Set<String> retainedFiles = new HashSet<>();
-  for (Snapshot snapshot : table.snapshots()) {
-    if (remainingIds.contains(snapshot.snapshotId())) {
-      if (snapshot.manifestListLocation() != null) {
-        retainedFiles.add(TableFileUtil.getUriPath(snapshot.manifestListLocation()));
-      }
-    }
-  }
-  if (retainedFiles.isEmpty() && table.snapshots().iterator().hasNext()) {
-    LOG.warn("Skipping expired file deletion for table {} because retained manifest scan is empty", table.name());
-    return;
-  }
-
-  Set<String> candidateFiles = new HashSet<>();
-  for (Snapshot snapshot : before) {
-    if (!remainingIds.contains(snapshot.snapshotId()) && snapshot.manifestListLocation() != null) {
-      candidateFiles.add(TableFileUtil.getUriPath(snapshot.manifestListLocation()));
-    }
-  }
-  candidateFiles.removeAll(retainedFiles);
-  if (!candidateFiles.isEmpty()) {
-    TableFileUtil.deleteFiles(fileIO(), candidateFiles);
-  }
-}
-  @Override
-  public void expireData() {
-    DataExpirationConfig expirationConfig = context.getTableConfiguration().getExpiringDataConfig();
+    java.util.concurrent.atomic.AtomicInteger deletedFiles = new java.util.concurrent.atomic.AtomicInteger();
+    java.util.Queue<String> droppedFileSample = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    java.util.concurrent.ExecutorService expiryDeletePool =
+        org.apache.iceberg.util.ThreadPools.newWorkerPool("fusion-snapshot-expiry-delete", 8);
     try {
-      Types.NestedField field = table.schema().findField(expirationConfig.getExpirationField());
-      if (!isValidDataExpirationField(expirationConfig, field, table.name())) {
-        return;
-      }
-
-      expireDataFrom(expirationConfig, expireBaseOnRule(expirationConfig, field));
-    } catch (Throwable t) {
-      LOG.error("Unexpected purge error for table {} ", tableIdentifier, t);
+      table.expireSnapshots()
+          .retainLast(Math.max(minCount, 1))
+          .expireOlderThan(olderThan)
+          .executeDeleteWith(expiryDeletePool)
+          .deleteWith(path -> {
+            fileIO().deleteFile(path);
+            if (deletedFiles.incrementAndGet() <= 100) {
+              droppedFileSample.add(path);
+            }
+          })
+          .cleanExpiredFiles(true)
+          .commit();
+    } finally {
+      expiryDeletePool.shutdown();
     }
+    LOG.info("Expired {} of {} snapshots of table {} older than {} (deletedFiles={}, sample={})", expired.size(), before.size(), table.name(), DateTimeUtil.formatTimestampMillis(olderThan), deletedFiles.get(), droppedFileSample);
+    return summary;
   }
-
-  public Instant expireBaseOnRule(DataExpirationConfig expirationConfig, Types.NestedField field) {
-    switch (expirationConfig.getBaseOnRule()) {
-      case CURRENT_TIME:
-        return Instant.now();
-      case LAST_COMMIT_TIME:
-        long lastCommitTimestamp = fetchLatestNonOptimizedSnapshotTime(getTable());
-        // if the table does not exist any non-optimized snapshots, should skip the expiration
-        if (lastCommitTimestamp != Long.MAX_VALUE) {
-          // snapshot timestamp should be UTC
-          return Instant.ofEpochMilli(lastCommitTimestamp);
-        } else {
-          return Instant.MIN;
-        }
-      default:
-        throw new IllegalArgumentException(
-            "Cannot expire data base on " + expirationConfig.getBaseOnRule().name());
-    }
-  }
-
-  /**
-   * Purge data older than the specified UTC timestamp
-   *
-   * @param expirationConfig expiration configs
-   * @param instant timestamp/timestampz/long field type uses UTC, others will use the local time
-   *     zone
-   */
-  @VisibleForTesting
   public void expireDataFrom(DataExpirationConfig expirationConfig, Instant instant) {
     if (instant.equals(Instant.MIN)) {
       return;
@@ -1132,6 +1071,34 @@ private void deleteExpiredSnapshotFiles(List<Snapshot> before, Set<Long> remaini
 
     public Literal<Long> getTsBound() {
       return tsBound;
+    }
+  }
+
+  @Override
+  public void expireData() {
+    DataExpirationConfig expirationConfig = context.getTableConfiguration().getExpiringDataConfig();
+    try {
+      Types.NestedField field = table.schema().findField(expirationConfig.getExpirationField());
+      if (!isValidDataExpirationField(expirationConfig, field, table.name())) { return; }
+      expireDataFrom(expirationConfig, expireBaseOnRule(expirationConfig, field));
+    } catch (Throwable t) {
+      LOG.error("Unexpected purge error for table {} ", tableIdentifier, t);
+    }
+  }
+
+  public Instant expireBaseOnRule(DataExpirationConfig expirationConfig, Types.NestedField field) {
+    switch (expirationConfig.getBaseOnRule()) {
+      case CURRENT_TIME:
+        return Instant.now();
+      case LAST_COMMIT_TIME:
+        long lastCommitTimestamp = fetchLatestNonOptimizedSnapshotTime(getTable());
+        if (lastCommitTimestamp != Long.MAX_VALUE) {
+          return Instant.ofEpochMilli(lastCommitTimestamp);
+        } else {
+          return Instant.MIN;
+        }
+      default:
+        throw new IllegalArgumentException("Cannot expire data base on " + expirationConfig.getBaseOnRule().name());
     }
   }
 }
