@@ -89,8 +89,8 @@ running, `PENDING` tables stay `PENDING`.
 
 1. `tableRuntime.beginPlanning()` → status `PLANNING`; the `table_process` row created by the
    cron tick (`markAsPending`) is updated to `ProcessStatus.PLANNING`.
-2. Load the table, `IcebergTableUtil.createOptimizingPlanner(tableRuntime.refresh(table), ...,
-   getAvailableCore(), maxInputSizePerThread(), tableRuntime.getProcessId())`. The process id is the
+2. Load the table, `IcebergTableUtil.createOptimizingPlanner(tableRuntime.refresh(table), table,
+   getAvailableCore(), tableRuntime.getProcessId())`. The process id is the
    one `markAsPending` generated, so the run keeps the row OLake-UI already shows.
 3. `planner.isNecessary()`:
    - true → `new TableOptimizingProcess(planner, tableRuntime)`, which creates a `TaskRuntime` per
@@ -285,8 +285,7 @@ In Postgres: table status and process id (`table_runtime`, `table_runtime_state`
 | `optimizer.task-ack-timeout` | 30 s | `SCHEDULED` tasks reset |
 | `optimizer.task-execute-timeout` | `Integer.MAX_VALUE` s (sample configs: 1 h) | `ACKED` tasks reset |
 
-- **Optimizer-group property**: `scheduling-policy` (default `quota`, see `./sorter`);
-  `max-input-file-size-per-thread` (`OptimizerProperties`, default 512 MB).
+- **Optimizer-group property**: `scheduling-policy` (default `quota`, see `./sorter`).
 - **Table properties** (`TableProperties`, parsed by `TableConfigurations`):
   `self-optimizing.enabled` (default true; OLake-UI's catalog default is false),
   `self-optimizing.quota` (0.5; OLake-UI sets 0.1 on the catalog),

@@ -37,7 +37,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -52,7 +51,6 @@ public abstract class AbstractOptimizingPlanner extends AbstractOptimizingEvalua
   private OptimizingType optimizingType;
   private List<RewriteStageTask> tasks;
   private List<AbstractPartitionPlan> actualPartitionPlans;
-  private final long maxInputSizePerThread;
 
   public AbstractOptimizingPlanner(
       ServerTableIdentifier identifier,
@@ -62,7 +60,6 @@ public abstract class AbstractOptimizingPlanner extends AbstractOptimizingEvalua
       Expression partitionFilter,
       long processId,
       double availableCore,
-      long maxInputSizePerThread,
       long lastMinorOptimizingTime,
       long lastFullOptimizingTime,
       long lastMajorOptimizingTime) {
@@ -79,7 +76,6 @@ public abstract class AbstractOptimizingPlanner extends AbstractOptimizingEvalua
     this.availableCore = availableCore;
     this.planTime = System.currentTimeMillis();
     this.processId = processId;
-    this.maxInputSizePerThread = maxInputSizePerThread;
   }
 
   public Map<String, Long> getFromSequence() {
@@ -142,32 +138,21 @@ public abstract class AbstractOptimizingPlanner extends AbstractOptimizingEvalua
       return cacheAndReturnTasks(Collections.emptyList());
     }
 
-    LinkedList<PartitionEvaluator> evaluators = new LinkedList<>(needOptimizingPlanMap.values());
+    List<PartitionEvaluator> evaluators = Lists.newArrayList(needOptimizingPlanMap.values());
     // prioritize partitions with high cost to avoid starvation
     evaluators.sort(Comparator.comparing(PartitionEvaluator::getWeight, Comparator.reverseOrder()));
 
-    // max input for a single run
-    // TODO: maxInputSizePerThread is dead code now. Clean it up later from everywhere.
-    double maxInputSize = Double.MAX_VALUE;
     actualPartitionPlans = Lists.newArrayList();
     long actualInputSize = 0;
+    for (PartitionEvaluator evaluator : evaluators) {
+      actualPartitionPlans.add((AbstractPartitionPlan) evaluator);
+      actualInputSize += evaluator.getCost();
+    }
+
     List<RewriteStageTask> plannedTasks = Lists.newArrayList();
-
-    while (plannedTasks.isEmpty() && !evaluators.isEmpty()) {
-      for (PartitionEvaluator evaluator = evaluators.poll();
-          evaluator != null;
-          evaluator = evaluators.poll()) {
-        actualPartitionPlans.add((AbstractPartitionPlan) evaluator);
-        actualInputSize += evaluator.getCost();
-        if (actualInputSize > maxInputSize) {
-          break;
-        }
-      }
-
-      double avgThreadCost = actualInputSize / availableCore;
-      for (AbstractPartitionPlan partitionPlan : actualPartitionPlans) {
-        plannedTasks.addAll(partitionPlan.splitTasks((int) (actualInputSize / avgThreadCost)));
-      }
+    double avgThreadCost = actualInputSize / availableCore;
+    for (AbstractPartitionPlan partitionPlan : actualPartitionPlans) {
+      plannedTasks.addAll(partitionPlan.splitTasks((int) (actualInputSize / avgThreadCost)));
     }
 
     if (!plannedTasks.isEmpty()) {
