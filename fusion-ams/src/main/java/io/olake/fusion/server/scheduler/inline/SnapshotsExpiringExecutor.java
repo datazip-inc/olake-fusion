@@ -38,7 +38,6 @@ import io.olake.fusion.server.table.DefaultTableRuntime;
 import io.olake.fusion.server.table.TableService;
 import io.olake.fusion.server.utils.Command;
 import io.olake.fusion.server.utils.IcebergFormatVersions;
-import io.olake.fusion.server.utils.SnowflakeIdGenerator;
 import io.olake.fusion.server.utils.Telemetry;
 import io.olake.fusion.table.TableProperties;
 import io.olake.fusion.utils.CronUtils;
@@ -81,7 +80,6 @@ public class SnapshotsExpiringExecutor extends PeriodicTableScheduler {
   private static final int MAX_FAIL_MESSAGE_LENGTH = 4096;
 
   private static final int MAX_LOGGED_SNAPSHOTS = 100;
-  private static final SnowflakeIdGenerator ID_GENERATOR = new SnowflakeIdGenerator();
 
   private final Clock clock;
   private final Telemetry telemetry;
@@ -185,7 +183,7 @@ public class SnapshotsExpiringExecutor extends PeriodicTableScheduler {
       trackCompleted(ProcessStatus.FAILED, startTime, 1, null, configuration, 0);
       return;
     }
-    long processId = ID_GENERATOR.generateId();
+    long processId = DefaultTableRuntime.ID_GENERATOR.generateId();
     runLog(
         tableRuntime,
         processId,
