@@ -24,6 +24,9 @@ import io.javalin.http.Context;
 import io.javalin.http.HttpCode;
 import io.olake.fusion.server.dashboard.response.OkResponse;
 import io.olake.fusion.server.optimizing.LogWriter;
+import io.olake.fusion.server.persistence.PersistentBase;
+import io.olake.fusion.server.persistence.mapper.SnapshotExpiryProcessMapper;
+import io.olake.fusion.server.persistence.mapper.TableProcessMapper;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.amoro.shade.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -46,7 +49,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public class LogController {
+public class LogController extends PersistentBase {
   private static final Logger LOG = LoggerFactory.getLogger(LogController.class);
   private static final String LOG_BASE_DIR = LogWriter.getLogBaseDir();
   private static final String DRIVER_LOG_FILE = LogWriter.DRIVER_LOG_FILE;
@@ -134,12 +137,34 @@ public class LogController {
     return logEntries;
   }
 
+  /**
+   * Returns the process type of an optimizing process: {@code MINOR}, {@code MAJOR} or {@code FULL}
+   * for a compaction run, {@link SnapshotExpiryProcessMapper#PROCESS_TYPE} for a snapshot expiry
+   * run. Returns {@code null} when no process with this id exists or the lookup fails, so the logs
+   * stay readable without the database.
+   */
+  private String getProcessType(String processId) {
+    long id;
+    try {
+      id = Long.parseLong(processId);
+    } catch (NumberFormatException e) {
+      return null;
+    }
+    try {
+      return getAs(TableProcessMapper.class, mapper -> mapper.getProcessTypeWithSnapshotExpiry(id));
+    } catch (RuntimeException e) {
+      LOG.warn("Failed to read the process type of process {}", processId, e);
+      return null;
+    }
+  }
+
   public void getProcessLogs(Context ctx) {
     String processId = ctx.pathParam("processId");
     Path processDir = Paths.get(LOG_BASE_DIR, processId);
 
     Map<String, Object> response = new HashMap<>();
     response.put("processId", processId);
+    response.put("processType", getProcessType(processId));
 
     Map<String, String> uploaded = LogWriter.get().readUploaded(processId);
     if (uploaded != null) {
