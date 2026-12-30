@@ -82,7 +82,7 @@ kubectl() {
 
 case "$STACK" in
   docker) export COMPOSE_PROFILES=docker ;;
-  helm)   unset COMPOSE_PROFILES; export KIND_CONFIG=./helm/kind-config.yaml ;;
+  helm) export KIND_CONFIG=./helm/kind-config.yaml ;;
   *) echo "STACK must be docker or helm, got: $STACK" >&2; exit 2 ;;
 esac
 

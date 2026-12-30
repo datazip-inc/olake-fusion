@@ -197,17 +197,14 @@ class OptimizerRecoveryIT extends ItBase {
               PROCESS_TIMEOUT,
               p -> p.id().equals(running.id()) && p.terminal());
     } finally {
-  try {
-    setCrons(t);
-  } finally {
-    // Only a memory cut this test made is undone: rolling back otherwise would hide the real
-    // error, or on a reused stack roll back to an earlier run's cut.
-    if (cut && !restored) {
-      Kube.rolloutUndo(Kube.OPTIMIZER_DEPLOYMENT);
-      Kube.rolloutStatus(Kube.OPTIMIZER_DEPLOYMENT);
+      setCrons(t);
+      // Only a memory cut this test made is undone: rolling back otherwise would hide the real
+      // error, or on a reused stack roll back to an earlier run's cut.
+      if (cut && !restored) {
+        Kube.rolloutUndo(Kube.OPTIMIZER_DEPLOYMENT);
+        Kube.rolloutStatus(Kube.OPTIMIZER_DEPLOYMENT);
+      }
     }
-  }
-}
     Report.process(run);
 
     // One optimizer is back, the one started with its memory given back.
