@@ -20,6 +20,8 @@
 
 package io.olake.fusion.server.dashboard.utils;
 
+import java.util.Locale;
+
 /** Util to desensitize sensitive data. */
 public class DesensitizationUtil {
   public static String COMMON_SECRET_FORMAT = "********";
@@ -30,5 +32,19 @@ public class DesensitizationUtil {
 
   public static boolean isDesensitized(Object data) {
     return COMMON_SECRET_FORMAT.equals(data);
+  }
+
+  public static boolean isSensitiveKey(String key) {
+    if (key == null) {
+      return false;
+    }
+
+    String normalizedKey = key.toLowerCase(Locale.ROOT);
+
+    return normalizedKey.endsWith("password")
+        || normalizedKey.endsWith("secret-access-key")
+        || normalizedKey.endsWith("access-key-id")
+        || normalizedKey.endsWith("token")
+        || normalizedKey.endsWith("credential");
   }
 }
