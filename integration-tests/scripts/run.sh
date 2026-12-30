@@ -23,6 +23,7 @@
 #
 #   FUSION_IMAGE, FUSION_SPARK_IMAGE  images under test; built from the working tree when unset
 #   OLAKE_IMAGE                       OLake Postgres source image (default olakego/source-postgres:latest)
+#   STACK                             docker (default) or helm: how Fusion is deployed (see stack.sh)
 #   TEST_ONLY=<test>                  run one test method, e.g. minorCompaction
 #   TEST_PARALLELISM                  tests run at the same time (default 2)
 #   TEST_KEEP_DATA=1                  keep the stack and the test data after the run

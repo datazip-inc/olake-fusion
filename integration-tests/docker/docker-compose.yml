@@ -29,9 +29,13 @@
 name: fusion-test
 
 services:
+  # Fusion and what only the Docker stack needs (the optimizer applied by kind-load-image, Spark
+  # for Fusion's sparkContainer) are in the docker profile. The Helm stack (STACK=helm in
+  # scripts/stack.sh) starts the rest and installs Fusion from the OLake-Helm chart instead.
   fusion:
     image: fusion:test
     container_name: fusion-test-ams
+    profiles: [docker]
     depends_on:
       postgres:
         condition: service_healthy
@@ -64,6 +68,7 @@ services:
   fusion-init:
     image: curlimages/curl:8.10.1
     container_name: fusion-test-init
+    profiles: [docker]
     depends_on:
       fusion:
         condition: service_started
@@ -76,7 +81,6 @@ services:
       fusion-test-net:
     environment:
       API: http://fusion:1630/api/ams/v1
-      OPTIMIZER_PARALLELISM: ${TEST_OPTIMIZER_PARALLELISM:-2}
     volumes:
       - ./bootstrap.sh:/bootstrap.sh:ro
     entrypoint: ["/bin/sh", "/bootstrap.sh"]
@@ -199,7 +203,8 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - kind-kubeconfig:/output
-      - ./kind-config.yaml:/kind-config.yaml:ro
+      # helm/kind-config.yaml for the Helm stack, which also maps Fusion's node port.
+      - ${KIND_CONFIG:-./kind-config.yaml}:/kind-config.yaml:ro
       - ./spark-rbac.yaml:/spark-rbac.yaml:ro
     entrypoint:
       - /bin/sh
@@ -237,11 +242,13 @@ services:
   kind-load-image:
     image: docker:27-cli
     container_name: fusion-test-kind-load-image
+    profiles: [docker]
     depends_on:
       kind-setup:
         condition: service_completed_successfully
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - ./spark-optimizer.yaml:/spark-optimizer.yaml:ro
     tmpfs:
       - /tmp:size=4G
     entrypoint:
@@ -255,10 +262,13 @@ services:
           docker exec -i "$$n" ctr --namespace=k8s.io images import - < /tmp/optimizer.tar
         done
         rm -f /tmp/optimizer.tar
+        docker exec -i fusion-test-cluster-control-plane \
+          kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f - < /spark-optimizer.yaml
 
   spark-copy:
     image: fusion-spark:test
     container_name: fusion-test-spark-copy
+    profiles: [docker]
     user: root
     entrypoint: ["/bin/sh", "-c", "cp -a /opt/spark/. /spark-vol/ && echo 'Spark copied.'"]
     volumes:

@@ -33,6 +33,8 @@ public class PartitionFileBaseInfo {
   private String file;
   private long fileSize;
   private String operation;
+  // rows in the file; null where it is not filled in
+  private Long records;
 
   public PartitionFileBaseInfo(
       String commitId,
@@ -136,5 +138,13 @@ public class PartitionFileBaseInfo {
 
   public void setOperation(String operation) {
     this.operation = operation;
+  }
+
+  public Long getRecords() {
+    return records;
+  }
+
+  public void setRecords(Long records) {
+    this.records = records;
   }
 }

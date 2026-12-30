@@ -34,7 +34,7 @@ expiring, blocker expiring, table refresh, tags, health score. Each one is added
 | `InlineTableExecutors` | Singleton; builds executors from `FusionManagementConf` (optional ones only when enabled) and exposes getters (null when disabled). | `FusionServiceContainer` |
 | `TableRuntimeRefreshExecutor` | Cron tick: refresh table metadata, evaluate Full → Major → Minor crons, mark `PENDING` or record `SKIPPED`; close the run when optimization is switched off. | `DefaultTableRuntime`, `CronUtils` (`fusion-core`) |
 | `OptimizingCommitExecutor` | Runs `getOptimizingProcess().commit()` for tables in `COMMITTING`. | `OptimizingProcess` (`OptimizingQueue.TableOptimizingProcess`) |
-| `OptimizingExpiringExecutor` | Deletes run history older than `runtime-data-keep-days`. | `TableProcessMapper`, `OptimizingProcessMapper` |
+| `OptimizingExpiringExecutor` | Keeps each table's newest 10,080 runs (`KEEP_PER_TABLE`), and cleans up health history. | `TableProcessMapper`, `OptimizingProcessMapper`, `HealthStore` |
 | `BlockerExpiringExecutor` | Deletes expired table blockers. | `TableBlockerMapper` |
 | `TableHealthScoreExecutor` | Computes the health score when the snapshot changed; stores it in the table summary. | `IcebergTableUtil.createOptimizingEvaluator`, `DefaultTableRuntime.setTableSummary` |
 | `SnapshotsExpiringExecutor` | Every minute, per table: when `snapshot-expire.trigger.cron` fired, expires snapshots (no file deleted), retrying up to 3 attempts, and records the run in `snapshot_expiry_process`; Iceberg format v1/v2 only. | `IcebergTableMaintainer.expireSnapshotsWithSummary`, `SnapshotExpiryProcessMapper`, `Telemetry` |
@@ -90,11 +90,11 @@ expression is `false`; OLake-UI's "Never" is an empty cron.
 
 ### `OptimizingExpiringExecutor`
 
-One thread. Every `runtime-data-expire-interval-hours`, per table, one transaction deletes rows
-older than `now - runtime-data-keep-days`, using `SnowflakeIdGenerator.getMinSnowflakeId` as the id
-cutoff: `TableProcessMapper.deleteBefore` (`table_process`, `process_id <= cutoff`),
+One thread. Every `runtime-data-expire-interval-hours`, per table, one transaction deletes the
+runs past the newest 10,080 (`KEEP_PER_TABLE`), using the newest run over the limit as the id cutoff: `TableProcessMapper.deleteBefore` (`table_process`, `process_id <= cutoff`),
 `deleteProcessStateBefore`, `deleteTaskRuntimesBefore` (`task_runtime`, `process_id < cutoff`),
 `deleteOptimizingQuotaBefore`. This is what limits OLake-UI's run history.
+Then, at most once an hour and for all tables, `HealthStore.cleanUp`, which keeps each table's newest 10,080 history rows (`KEEP_PER_TABLE`).
 
 ### `BlockerExpiringExecutor`
 
@@ -105,12 +105,30 @@ table cleanup, not correctness.
 ### `TableHealthScoreExecutor`
 
 `enabled` = `DefaultTableRuntime` and `ICEBERG`. Shares `refresh-tables.thread-count` and
-`refresh-tables.interval`; `getExecutorDelay` = interval, so the first run is 10 s + one interval
-after start. Per run: skip if optimization is off, if there is no snapshot, or if
-`snapshotId == getHealthScoreSnapshotId()`. Otherwise build an evaluator over all partitions
-(`Integer.MAX_VALUE`) with `createOptimizingEvaluator(...).getPendingInput()` and call
-`setTableSummary(pendingInput, snapshotId)`. Errors are only logged as warnings. OLake-UI shows the
-score in its table list.
+`refresh-tables.interval`; `getExecutorDelay` = interval, so the first run of a newly added table is
+10 s + one interval after it is found. For the tables known at start, a random 0 to 5 min is added,
+so they are not all scanned at once. Per run: `check(runtime, false)`. Skip if there is no snapshot.
+If the snapshot, the count of snapshots past the keep time the size settings and the daily full scan are unchanged,
+only `checkedAt` moves. Otherwise, when optimizing is on, build an evaluator over all partitions
+(`Integer.MAX_VALUE`) and call `setTableSummary(pendingInput)` for the file totals and metrics; then
+`TableHealthCalculator.calculate` and `HealthStore.save` for every snapshot since the last check,
+oldest first, so each gets a health history row, and `setTableHealth` for the latest. Only the latest
+is checked when the last result cannot be carried forward, for example with more than 1,000 new. The
+daily full scan is done at the latest, after the ones before it are checked. Errors are
+only logged as warnings. OLake-UI shows the score (`health.score`) in its table list.
+
+Unmergeable files, the only small (or medium) one in their partition, are counted from the small and
+medium files of each partition. These are kept in memory (`PartitionFileCounts`: a 64-bit hash of the
+partition and two counts, about 1.7 MB for 20,000 partitions), filled by a full scan and updated with
+the files each new snapshot added and removed, so all counts are exact at every check. They are lost
+when Fusion stops: after a start, a table gets a full scan at its first new snapshot (or refresh).
+They are also dropped when a check fails, and the next one does a full scan.
+
+An on-demand check (`checkAsync`: a second after a run commits, from `handleStatusChanged` on COMMITTING to IDLE, and by API 6, `POST …/{table}/refresh`)
+first reloads the table's metadata (a caching catalog can return an old copy) and calls
+`DefaultTableRuntime.refresh(table)`, the same refresh `TableRuntimeRefreshExecutor` does once a
+minute, so a settings change saved just before shows in the tables list (API 2) at once and the
+check uses the current target size.
 
 ### Maintenance executors
 
@@ -139,7 +157,7 @@ method, and catch and log every `Throwable`. They re-arm on `handleConfigChanged
   the status update itself is guarded by the runtime store's lock, but the `table_process` insert in
   `markAsPending` happens before it.
 - Persisted: statuses and process rows (through `DefaultTableRuntime`), last cleanup times, health
-  score and summary. The schedule itself is in memory and rebuilt on start.
+  score and summary. In memory and rebuilt after a start: the schedule, and files per partition.
 
 ## Contracts
 
@@ -150,7 +168,7 @@ Config keys (`FusionManagementConf`, under `ams:` in `config.yaml`); defaults in
 | --- | --- | --- |
 | `refresh-tables.thread-count` / `refresh-tables.interval` | 10 / 1 min | `TableRuntimeRefreshExecutor`, `TableHealthScoreExecutor` |
 | `self-optimizing.commit-thread-count` | 10 | `OptimizingCommitExecutor` |
-| `self-optimizing.runtime-data-keep-days` / `self-optimizing.runtime-data-expire-interval-hours` | 30 / 1 | `OptimizingExpiringExecutor` |
+| `self-optimizing.runtime-data-expire-interval-hours` | 1 | `OptimizingExpiringExecutor` |
 | `expire-snapshots.enabled` / `.thread-count` | true / 10 (a table still needs its expiry cron) | `SnapshotsExpiringExecutor` |
 | `clean-orphan-files.enabled` / `.thread-count` / `.interval` | false / 10 / 1 d | `OrphanFilesCleaningExecutor` |
 | `clean-dangling-delete-files.enabled` / `.thread-count` / `.interval` | false / 10 / 1 d | `DanglingDeleteFilesCleaningExecutor` |

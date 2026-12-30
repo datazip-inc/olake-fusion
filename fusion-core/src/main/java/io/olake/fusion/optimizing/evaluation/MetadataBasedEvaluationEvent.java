@@ -58,7 +58,7 @@ public class MetadataBasedEvaluationEvent {
       // Step 3: If the condition `delete file=0 && avg file size > target size * ratio` is
       // satisfied,
       // then evaluating the pending input is considered unnecessary and will be skipped.
-      long minTargetSize = (long) (config.getTargetSize() * config.getMinTargetSizeRatio());
+      long minTargetSize = config.minTargetSize();
       double avgFileSize =
           basicStats.dataFileCnt > 0
               ? (double) basicStats.totalFileSize / basicStats.dataFileCnt

@@ -62,8 +62,15 @@ permissions:
 
 jobs:
   integration-tests:
-    name: Build and run integration tests
+    name: Build and run integration tests (${{ matrix.stack }})
     runs-on: ubuntu-latest
+    # The same suite against both deployments of Fusion (integration-tests/scripts/stack.sh):
+    # docker, a compose container as in OLake-UI's docker-compose, and helm, the OLake-Helm chart
+    # on Kind. One failing must not cancel the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [docker, helm]
     # Holds the run until a required reviewer approves it: nothing is built or pulled before.
     # An empty environment name means no environment, so the runs that skip the gate (see the top
     # of this file) start straight away.
@@ -121,13 +128,14 @@ jobs:
           FUSION_IMAGE: fusion:test
           FUSION_SPARK_IMAGE: fusion-spark:test
           TEST_RUN_ID: ${{ github.run_id }}
+          STACK: ${{ matrix.stack }}
         run: make integration-test
 
       - name: Upload logs and test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: integration-test-logs
+          name: integration-test-logs-${{ matrix.stack }}
           path: |
             integration-tests/target/logs
             integration-tests/target/failsafe-reports
@@ -135,4 +143,6 @@ jobs:
 
       - name: Stop stack
         if: always()
+        env:
+          STACK: ${{ matrix.stack }}
         run: make integration-test-down
