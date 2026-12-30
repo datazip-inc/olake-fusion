@@ -37,6 +37,7 @@ import io.olake.fusion.server.dashboard.DashboardServer;
 import io.olake.fusion.server.dashboard.JavalinJsonMapper;
 import io.olake.fusion.server.dashboard.response.ErrorResponse;
 import io.olake.fusion.server.dashboard.utils.AmsUtil;
+import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.manager.MetricManager;
 import io.olake.fusion.server.optimizing.LogWriter;
 import io.olake.fusion.server.optimizing.S3LogStore;
@@ -115,6 +116,8 @@ public class FusionServiceContainer {
   private TableService tableService;
   private DefaultOptimizingService optimizingService;
   private TerminalManager terminalManager;
+  // every health read and write; shared by the health job, the expiring job and the API
+  private final HealthStore healthStore = new HealthStore();
   private Configurations serviceConfig;
   private TServer optimizingServiceServer;
   private Javalin httpServer;
@@ -219,7 +222,7 @@ public class FusionServiceContainer {
         new DefaultOptimizingService(serviceConfig, catalogManager, optimizerManager, tableService);
 
     LOG.info("Setting up AMS table executors...");
-    InlineTableExecutors.getInstance().setup(tableService, serviceConfig);
+    InlineTableExecutors.getInstance().setup(tableService, serviceConfig, healthStore);
     addHandlerChain(optimizingService.getTableRuntimeHandler());
     addHandlerChain(InlineTableExecutors.getInstance().getSnapshotsExpiringExecutor());
     addHandlerChain(InlineTableExecutors.getInstance().getOrphanFilesCleaningExecutor());
@@ -344,7 +347,13 @@ public class FusionServiceContainer {
   private void initHttpService() {
     DashboardServer dashboardServer =
         new DashboardServer(
-            serviceConfig, catalogManager, tableManager, optimizerManager, terminalManager, this);
+            serviceConfig,
+            catalogManager,
+            tableManager,
+            optimizerManager,
+            terminalManager,
+            healthStore,
+            this);
 
     httpServer =
         Javalin.create(

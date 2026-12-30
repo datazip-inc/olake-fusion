@@ -127,6 +127,9 @@
 
         <logger name="org.apache.iceberg.SnapshotScan" level="debug"/>
 
+        <!-- the health check dry-runs snapshot expiry every minute; real expiry logs its own summary -->
+        <logger name="org.apache.iceberg.RemoveSnapshots" level="warn"/>
+
         <Root level="debug">
             <!--By default, debug logs are not printed-->
             <!--<AppenderRef ref="debugFileAppender" level="debug"/>-->

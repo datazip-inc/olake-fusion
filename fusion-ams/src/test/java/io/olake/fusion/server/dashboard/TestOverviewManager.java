@@ -33,6 +33,7 @@ import io.olake.fusion.catalog.BasicCatalogTestHelper;
 import io.olake.fusion.catalog.CatalogTestHelper;
 import io.olake.fusion.io.DataTestHelpers;
 import io.olake.fusion.server.dashboard.model.OverviewTopTableItem;
+import io.olake.fusion.server.health.HealthStore;
 import io.olake.fusion.server.scheduler.inline.TableHealthScoreExecutor;
 import io.olake.fusion.server.scheduler.inline.TableRuntimeRefreshExecutor;
 import io.olake.fusion.server.table.AMSTableTestBase;
@@ -111,7 +112,7 @@ public class TestOverviewManager extends AMSTableTestBase {
     refresher.execute(getDefaultTableRuntime(serverTableIdentifier().getId()));
     refresher.dispose();
     TableHealthScoreExecutor healthScorer =
-        new TableHealthScoreExecutor(tableService(), 1, Integer.MAX_VALUE);
+        new TableHealthScoreExecutor(tableService(), 1, Integer.MAX_VALUE, new HealthStore());
     healthScorer.execute(getDefaultTableRuntime(serverTableIdentifier().getId()));
     healthScorer.dispose();
   }

@@ -177,10 +177,6 @@ public abstract class AbstractOptimizingEvaluator {
     private long equalityDeleteFileRecords = 0L;
     private long positionalDeleteFileRecords = 0L;
     private int danglingDeleteFileCount = 0;
-    private int healthScore = -1; // -1 means not calculated
-    private int smallFileScore = 0; // 0 means not calculated
-    private int equalityDeleteScore = 0; // 0 means not calculated
-    private int positionalDeleteScore = 0; // 0 means not calculated
 
     public PendingInput() {}
 
@@ -207,27 +203,9 @@ public abstract class AbstractOptimizingEvaluator {
     }
 
     private void initialize(Collection<PartitionEvaluator> evaluators) {
-      double totalSmallFileScore = 0;
-      double totalEqualityDeleteScore = 0;
-      double totalPositionalDeleteScore = 0;
-      int defaultSmallFilesWithEqDeleteScore = 40;
-      int defaultPosDeleteScore = 20;
-
       for (PartitionEvaluator evaluator : evaluators) {
         addPartitionData(evaluator);
-        totalSmallFileScore += evaluator.getHealthScore().getSmallFileScore();
-        totalEqualityDeleteScore += evaluator.getHealthScore().getEqualityDeleteScore();
-        totalPositionalDeleteScore += evaluator.getHealthScore().getPositionalDeleteScore();
       }
-      smallFileScore =
-          avgHealthScore(
-              totalSmallFileScore, evaluators.size(), defaultSmallFilesWithEqDeleteScore);
-      equalityDeleteScore =
-          avgHealthScore(
-              totalEqualityDeleteScore, evaluators.size(), defaultSmallFilesWithEqDeleteScore);
-      positionalDeleteScore =
-          avgHealthScore(totalPositionalDeleteScore, evaluators.size(), defaultPosDeleteScore);
-      healthScore = smallFileScore + equalityDeleteScore + positionalDeleteScore;
     }
 
     private void addPartitionData(PartitionEvaluator evaluator) {
@@ -243,13 +221,6 @@ public abstract class AbstractOptimizingEvaluator {
       equalityDeleteBytes += evaluator.getEqualityDeleteFileSize();
       equalityDeleteFileRecords += evaluator.getEqualityDeleteFileRecords();
       equalityDeleteFileCount += evaluator.getEqualityDeleteFileCount();
-    }
-
-    private int avgHealthScore(double totalHealthScore, int partitionCount, int defaultScore) {
-      if (partitionCount == 0) {
-        return defaultScore;
-      }
-      return (int) Math.ceil(totalHealthScore / partitionCount);
     }
 
     public Map<Integer, Set<StructLike>> getPartitions() {
@@ -292,22 +263,6 @@ public abstract class AbstractOptimizingEvaluator {
       return positionalDeleteFileRecords;
     }
 
-    public int getHealthScore() {
-      return healthScore;
-    }
-
-    public int getSmallFileScore() {
-      return smallFileScore;
-    }
-
-    public int getEqualityDeleteScore() {
-      return equalityDeleteScore;
-    }
-
-    public int getPositionalDeleteScore() {
-      return positionalDeleteScore;
-    }
-
     public int getTotalFileCount() {
       return totalFileCount;
     }
@@ -340,10 +295,6 @@ public abstract class AbstractOptimizingEvaluator {
           .add("equalityDeleteBytes", equalityDeleteBytes)
           .add("equalityDeleteFileRecords", equalityDeleteFileRecords)
           .add("positionalDeleteFileRecords", positionalDeleteFileRecords)
-          .add("healthScore", healthScore)
-          .add("smallFileScore", smallFileScore)
-          .add("equalityDeleteScore", equalityDeleteScore)
-          .add("positionalDeleteScore", positionalDeleteScore)
           .add("danglingDeleteFileCount", danglingDeleteFileCount)
           .toString();
     }

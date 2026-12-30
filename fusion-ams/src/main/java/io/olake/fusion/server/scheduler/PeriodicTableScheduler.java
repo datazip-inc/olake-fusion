@@ -146,6 +146,15 @@ public abstract class PeriodicTableScheduler extends RuntimeHandlerChain {
     }
   }
 
+  /** Runs a task now on this scheduler's threads, outside the periodic schedule. */
+  protected void submit(Runnable task) {
+    executor.execute(task);
+  }
+
+  protected void submit(Runnable task, long delayMs) {
+    executor.schedule(task, delayMs, TimeUnit.MILLISECONDS);
+  }
+
   protected abstract long getNextExecutingTime(TableRuntime tableRuntime);
 
   protected abstract boolean enabled(TableRuntime tableRuntime);

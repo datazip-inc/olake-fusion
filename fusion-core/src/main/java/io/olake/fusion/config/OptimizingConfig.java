@@ -204,6 +204,19 @@ public class OptimizingConfig {
     return minTargetSizeRatio;
   }
 
+  /**
+   * Data files up to this size are fragments (small files). Used by the planner and the health
+   * check, so both classify files the same way.
+   */
+  public long fragmentSize() {
+    return targetSize / fragmentRatio;
+  }
+
+  /** Data files above {@link #fragmentSize()} and up to this size are undersized (medium files). */
+  public long minTargetSize() {
+    return (long) (targetSize * minTargetSizeRatio);
+  }
+
   public OptimizingConfig setMinTargetSizeRatio(double minTargetSizeRatio) {
     this.minTargetSizeRatio = minTargetSizeRatio;
     return this;

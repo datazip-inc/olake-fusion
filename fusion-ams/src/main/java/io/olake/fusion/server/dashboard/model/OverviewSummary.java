@@ -29,6 +29,7 @@ public class OverviewSummary {
   private long tableTotalSize;
   private int totalCpu;
   private long totalMemory;
+  private Health health;
 
   public OverviewSummary() {}
 
@@ -80,6 +81,22 @@ public class OverviewSummary {
   public void setTotalMemory(long totalMemory) {
     this.totalMemory = totalMemory;
   }
+
+  public Health getHealth() {
+    return health;
+  }
+
+  public void setHealth(Health health) {
+    this.health = health;
+  }
+
+  /**
+   * Tables per health tier, tables with optimizing off, and the oldest check among them.
+   *
+   * @param checkedAt null when no counted table has been checked yet
+   */
+  public record Health(
+      long healthy, long warning, long critical, long optimizingOff, Long checkedAt) {}
 
   @Override
   public String toString() {
