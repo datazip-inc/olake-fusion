@@ -40,6 +40,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -323,5 +324,60 @@ class CompactionLifecycleIT extends ItBase {
     assertDataFilesAtMost(smallFiles, before);
     assertAtMostOneUndersizedPerPartition(smallFiles);
     assertRows(smallFiles);
+  }
+
+  /** Lite and Medium see the same mixed table but must rewrite different data files. */
+  @Test
+  @Order(10)
+  void liteKeepsSegmentDataAndMediumRewritesIt() {
+    TestTable mixed = TestTable.create("lifecycle_mixed", catalog());
+    mixed.load(100000);
+    mixed.deleteSourceRows(91, 20000);
+    // Turn the large segment's equality deletes into position deletes, without changing its data.
+    useSegmentSizedFiles(mixed);
+    assertProcess(optimize(mixed, MINOR), MINOR, SUCCESS);
+    Set<String> deletedSegments = new HashSet<>(mixed.positionDeletedRows().keySet());
+    assertTrue(!deletedSegments.isEmpty(), "setup must leave position-deleted segment data");
+    for (FileInfo file : mixed.files()) {
+      if (deletedSegments.contains(file.path())) {
+        assertTrue(
+            mixed.positionDeletedRows().get(file.path())
+                > file.records() * TableProps.DEFAULT_DUPLICATE_RATIO,
+            "setup must exceed the Medium delete threshold: " + file);
+      }
+    }
+    mixed.load();
+    Set<String> beforeUndersized = dataFilePaths(mixed);
+    mixed.load(10000);
+    mixed.load(10000);
+    Set<String> newFiles = dataFilePaths(mixed);
+    newFiles.removeAll(beforeUndersized);
+    long largestNew =
+        mixed.files().stream()
+            .filter(file -> newFiles.contains(file.path()))
+            .mapToLong(FileInfo::size)
+            .max()
+            .orElseThrow();
+    mixed.setTargetSize(2 * largestNew);
+    Set<String> fragments = requireFragments(mixed, 2);
+    Set<String> undersized = requireUndersized(mixed, 2);
+    assertTrue(undersized.containsAll(newFiles), "new files must be mergeable undersized files");
+    for (String segment : deletedSegments) {
+      assertTrue(
+          !fragments.contains(segment) && !undersized.contains(segment),
+          "the position-deleted file must remain a full-sized segment");
+    }
+    assertRows(mixed);
+
+    assertProcess(optimize(mixed, MINOR), MINOR, SUCCESS);
+    assertRewritten(mixed, fragments, "fragments during Lite");
+    assertKept(mixed, undersized, "undersized files during Lite");
+    assertKept(mixed, deletedSegments, "position-deleted segment data during Lite");
+    assertRows(mixed);
+
+    assertProcess(optimize(mixed, MAJOR), MAJOR, SUCCESS);
+    assertRewritten(mixed, undersized, "undersized files during Medium");
+    assertRewritten(mixed, deletedSegments, "high-delete segment data during Medium");
+    assertRows(mixed);
   }
 }

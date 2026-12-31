@@ -84,6 +84,7 @@ public abstract class MixedTablePlanTestBase extends TableTestBase {
 
   public void testFragmentFilesBase() {
     closeFullOptimizingInterval();
+    updateTableProperty(TableProperties.SELF_OPTIMIZING_MINOR_TRIGGER_FILE_CNT, "2");
     List<DataFile> fragmentFiles = Lists.newArrayList();
     // write fragment file
     List<Record> newRecords =
@@ -250,11 +251,11 @@ public abstract class MixedTablePlanTestBase extends TableTestBase {
 
     List<DataFile> rewrittenDataFiles = Lists.newArrayList();
     rewrittenDataFiles.addAll(fragmentFiles);
-    rewrittenDataFiles.addAll(rewrittenSegmentFiles);
+    // Lite applies fragment deletes but only handles the segment delete files.
     assertTask(
         taskDescriptors.get(0),
         rewrittenDataFiles,
-        rePosSegmentFiles,
+        segmentFiles,
         readOnlyDeleteFiles,
         rewrittenDeleteFiles);
 
@@ -377,7 +378,7 @@ public abstract class MixedTablePlanTestBase extends TableTestBase {
   protected void openFullOptimizing() {
     getTable()
         .updateProperties()
-        .set(TableProperties.SELF_OPTIMIZING_FULL_TRIGGER_CRON, "0 0 * * *")
+        .set(TableProperties.SELF_OPTIMIZING_FULL_TRIGGER_CRON, "* * * * *")
         .commit();
   }
 

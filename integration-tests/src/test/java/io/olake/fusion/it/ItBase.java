@@ -253,6 +253,12 @@ abstract class ItBase {
       load(CDC_ROWS);
     }
 
+    /** Deletes a source range and syncs it, leaving OLake's equality deletes for compaction. */
+    void deleteSourceRows(long first, int count) {
+      olake.delete(ids(first, count));
+      olake.sync();
+    }
+
     private static List<Long> ids(long first, int count) {
       List<Long> ids = new ArrayList<>(count);
       for (long id = first; id < first + count; id++) {
