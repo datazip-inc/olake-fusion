@@ -1,0 +1,108 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Modified by Datazip Inc. in 2026
+
+# Values for the Helm stack (STACK=helm in scripts/stack.sh). Only the chart's Fusion templates
+# are rendered (helm template --show-only), so OLake-UI, its worker and Temporal are never
+# installed; their values here only satisfy the templates that are rendered.
+#
+# Everything Fusion talks to outside Kubernetes is on the compose network fusion-test-net, which
+# the Kind nodes are attached to: Postgres 10.210.40.20, MinIO 10.210.40.5, the Hive Metastore
+# 10.210.40.30.
+
+global:
+  # S3 mode, against the stack's MinIO: run logs are uploaded there, as in an S3-backed install.
+  logFileStorageMode: s3
+
+olakeUI:
+  initUser:
+    # Fusion's admin user, which the tests and bootstrap.sh log in with.
+    adminUser:
+      username: admin
+      password: password
+
+# Fusion's database is on the compose stack's Postgres. scripts/stack.sh creates it: the chart
+# creates it only for its own Postgres.
+postgresql:
+  enabled: false
+  external:
+    properties:
+      host: 10.210.40.20
+      port: 5432
+      username: iceberg
+      password: password
+      olake_database: olake
+      temporal_database: temporal
+      fusion_database: fusion
+      ssl_mode: disable
+
+nfsServer:
+  enabled: false
+
+s3LogFileStorage:
+  bucket: warehouse
+  region: us-east-1
+  prefix: fusion-it
+  minio:
+    enabled: false
+  external:
+    endpoint: http://10.210.40.5:9000
+    # Created by scripts/stack.sh, with the OLAKE_S3_* keys the chart reads.
+    existingSecret: fusion-it-s3
+
+fusion:
+  enabled: true
+  image:
+    # Tagged from fusion:test and loaded into Kind by scripts/stack.sh. The chart prefixes the
+    # registry (docker.io/), so the name needs a repository path to match the loaded image.
+    repository: olakego/fusion
+    tag: it-test
+    pullPolicy: Never
+  # Fusion config, through the AMS_* variables Fusion maps onto config keys ("__" is "-", "_" is
+  # "."): the same short intervals as docker/fusion-config.overlay.yaml. The chart's config.yaml
+  # has no place for them. The optimizer pod gets these too, which gives the driver the S3
+  # credentials the JDBC catalog's S3FileIO reads from the environment.
+  env:
+    AMS_TELEMETRY_DISABLED: "true"
+    AMS_REFRESH__EXTERNAL__CATALOGS_INTERVAL: 10s
+    AMS_REFRESH__TABLES_INTERVAL: 15s
+    AMS_OPTIMIZER_HEART__BEAT__TIMEOUT: 30s
+    AMS_CATALOG__META__CACHE_EXPIRATION__INTERVAL: 10s
+    AMS_OVERVIEW__CACHE_REFRESH__INTERVAL: 10s
+    AWS_ACCESS_KEY_ID: admin
+    AWS_SECRET_ACCESS_KEY: password
+    AWS_REGION: us-east-1
+  optimizer:
+    spark:
+      # As the Docker stack's optimizer (-p 2).
+      desiredParallelism: 2
+      image:
+        repository: olakego/fusion-spark
+        tag: it-test
+        pullPolicy: Never
+      extraConfig:
+        spark.dynamicAllocation.enabled: "true"
+        spark.shuffle.service.enabled: "false"
+        spark.dynamicAllocation.shuffleTracking.enabled: "true"
+        spark.dynamicAllocation.maxExecutors: "1"
+        spark.driver.memory: "1g"
+        spark.executor.memory: "1g"
+        spark.executor.cores: "1"
+        # Executors read and write the tables: the S3 credentials of fusion.env, for them.
+        spark.executorEnv.AWS_ACCESS_KEY_ID: admin
+        spark.executorEnv.AWS_SECRET_ACCESS_KEY: password
+        spark.executorEnv.AWS_REGION: us-east-1

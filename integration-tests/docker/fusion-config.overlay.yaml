@@ -32,6 +32,10 @@ ams:
     interval: 15s
   optimizer:
     heart-beat-timeout: 30s
+    # An external group: the optimizer is the Kubernetes Deployment of docker/spark-optimizer.yaml,
+    # which registers into it on its own. Fusion neither starts nor stops it.
+    bootstrap:
+      group-name: spark-container
   catalog-meta-cache:
     expiration-interval: 10s
   # Health score on /overview/top is served from this cache.

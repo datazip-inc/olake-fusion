@@ -74,6 +74,8 @@ public final class Olake {
   private final String namespace;
   /** The OLake destination fixture: the catalog OLake writes to. */
   private final String destinationTemplate;
+  /** OLake's partition setting for the stream; empty for an unpartitioned table. */
+  private final String partitionRegex;
 
   private final String slot;
   private final String publication;
@@ -85,7 +87,16 @@ public final class Olake {
   }
 
   public Olake(String test, Path workDir, Catalog catalog) {
+    this(test, workDir, catalog, "");
+  }
+
+  /**
+   * Writes to {@code catalog}, partitioned by {@code partitionRegex}, e.g. {@code
+   * /{region,identity}}.
+   */
+  public Olake(String test, Path workDir, Catalog catalog, String partitionRegex) {
     this.destinationTemplate = catalog.destinationTemplate();
+    this.partitionRegex = partitionRegex;
     String name = (test + "_" + Env.RUN_ID).toLowerCase();
     this.database = SOURCE_DB_PREFIX + name;
     this.namespace = NAMESPACE_PREFIX + name;
@@ -232,7 +243,7 @@ public final class Olake {
    * <ul>
    *   <li>only {@link #TABLE} stays, in both {@code selected_streams} and {@code streams};
    *   <li>its selection gets the settings a user picks in OLake-UI: normalization, no append mode,
-   *       equality deletes for updates, no partitioning;
+   *       equality deletes for updates, and the test's partitioning (none by default);
    *   <li>its stream gets CDC as its sync mode, and the destination a user picks in OLake-UI,
    *       {@link #namespace} and {@link #TABLE}, which is what decides the Iceberg namespace and
    *       table OLake creates. Left to {@code discover}, the namespace would be the source database
@@ -252,7 +263,7 @@ public final class Olake {
         copy.put("normalization", true);
         copy.put("append_mode", false);
         copy.put("update_type", "eq");
-        copy.put("partition_regex", "");
+        copy.put("partition_regex", partitionRegex);
         selected.add(copy);
       }
     }

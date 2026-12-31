@@ -38,6 +38,7 @@ public final class Contract {
     public static final String OPTIMIZER_GROUP = "spark-container";
     public static final String CATALOG = "olake_iceberg";
     public static final String HIVE_CATALOG = "olake_hive";
+
     public static final String ADMIN_USER = "admin";
     public static final String ADMIN_PASSWORD = "password";
 
@@ -94,8 +95,8 @@ public final class Contract {
 
     public static final String SIGNATURE_PARAM = "signature";
     public static final String CATALOGS = "/catalogs";
-    /** catalog, database. */
-    public static final String TABLES = "/catalogs/%s/databases/%s/tables";
+    /** catalog, search text (db.table), up to 500 rows. */
+    public static final String TABLES = "/tables?catalog=%s&search=%s&pageSize=500";
     /** catalog, database, table. */
     public static final String TABLE_DETAILS = "/tables/catalogs/%s/dbs/%s/tables/%s/details";
     /** catalog, database, table. */
@@ -103,6 +104,9 @@ public final class Contract {
         "/tables/catalogs/%s/dbs/%s/tables/%s/optimizing-processes";
     /** catalog, database, table. */
     public static final String SNAPSHOTS = "/tables/catalogs/%s/dbs/%s/tables/%s/snapshots";
+    /** catalog, database, table, process id. */
+    public static final String PROCESS_TASKS =
+        "/tables/catalogs/%s/dbs/%s/tables/%s/optimizing-processes/%s/tasks";
 
     public static final String RESOURCE_GROUPS = "/optimize/resourceGroups";
     /** optimizer group. */
@@ -140,9 +144,16 @@ public final class Contract {
     public static final String CATALOG_NAME = "catalogName";
     public static final String RESOURCE_GROUP = "resourceGroup";
     public static final String NAME = "name";
+    public static final String DB = "db";
+    public static final String TABLE = "table";
 
     // Optimizers.
     public static final String TOUCH_TIME = "touchTime";
+    public static final String TOKEN = "token";
+    public static final String JOB_ID = "jobId";
+
+    // Optimizing tasks.
+    public static final String OPTIMIZER_TOKEN = "optimizerToken";
 
     // Optimizing processes.
     public static final String PROCESS_ID = "processId";
@@ -161,9 +172,9 @@ public final class Contract {
     public static final String SNAPSHOT_ID = "snapshotId";
     public static final String COMMIT_TIME = "commitTime";
 
-    // Health score: table details and overview.
-    public static final String TABLE_SUMMARY = "tableSummary";
-    public static final String HEALTH_SCORE = "healthScore";
+    // Health section of the table details.
+    public static final String HEALTH = "health";
+    public static final String SCORE = "score";
 
     // Terminal.
     public static final String SQL = "sql";
@@ -241,10 +252,16 @@ public final class Contract {
     public static final String FRAGMENT_RATIO = "self-optimizing.fragment-ratio";
     public static final String MIN_TARGET_SIZE_RATIO = "self-optimizing.min-target-size-ratio";
 
-    /** Shipped defaults of the two ratios (docs/user-guides/configurations.md). */
+    /** Shipped defaults of the ratios (docs/user-guides/configurations.md). */
     public static final int DEFAULT_FRAGMENT_RATIO = 8;
 
     public static final double DEFAULT_MIN_TARGET_SIZE_RATIO = 0.75;
+
+    /**
+     * {@code self-optimizing.major.trigger.duplicate-ratio}: a data file with more of its rows
+     * position-deleted than this is rewritten.
+     */
+    public static final double DEFAULT_DUPLICATE_RATIO = 0.1;
 
     /** Cron key of an optimizing type. */
     public static String cronOf(String optimizingType) {

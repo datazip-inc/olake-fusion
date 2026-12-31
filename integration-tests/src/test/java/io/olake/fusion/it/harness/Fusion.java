@@ -231,10 +231,15 @@ public final class Fusion {
         .collect(Collectors.toSet());
   }
 
+  /** Optimizers registered in the group, live or not. */
+  public List<JsonNode> optimizers() {
+    return page(String.format(ApiPaths.OPTIMIZERS, Names.OPTIMIZER_GROUP));
+  }
+
   /** Optimizers of the group whose heartbeat is fresh. */
   public List<JsonNode> liveOptimizers() {
     long now = System.currentTimeMillis();
-    return page(String.format(ApiPaths.OPTIMIZERS, Names.OPTIMIZER_GROUP)).stream()
+    return optimizers().stream()
         .filter(o -> now - Json.number(o, Fields.TOUCH_TIME) < HEARTBEAT_FRESHNESS.toMillis())
         .collect(Collectors.toList());
   }
@@ -257,10 +262,12 @@ public final class Fusion {
     return CATALOG_OF_NAMESPACE.getOrDefault(database, Names.CATALOG);
   }
 
+  /** The tables Fusion lists in {@code database}: the ones it has picked up from the catalog. */
   public Set<String> tables(String database) {
     String path = String.format(ApiPaths.TABLES, encode(catalogOf(database)), encode(database));
-    return Json.elements(get(path), path).stream()
-        .map(t -> Json.text(t, Fields.NAME))
+    return Json.array(get(path), Fields.LIST).stream()
+        .filter(t -> database.equals(Json.text(t, Fields.DB)))
+        .map(t -> Json.text(t, Fields.TABLE))
         .collect(Collectors.toSet());
   }
 
@@ -305,10 +312,11 @@ public final class Fusion {
     }
   }
 
-  /** Health score from the table details (table summary). */
+  /** Health score from the health section of the table details; -1 until the first check. */
   public long healthScore(String database, String table) {
     JsonNode details = get(String.format(ApiPaths.TABLE_DETAILS, (Object[]) ids(database, table)));
-    return Json.number(Json.required(details, Fields.TABLE_SUMMARY), Fields.HEALTH_SCORE);
+    JsonNode health = Json.required(details, Fields.HEALTH);
+    return Json.required(health, Fields.SCORE).isNull() ? -1 : Json.number(health, Fields.SCORE);
   }
 
   // Optimizing processes
@@ -380,6 +388,12 @@ public final class Fusion {
   public Process awaitFinishedRun(
       String database, String table, Set<String> known, Duration timeout) {
     return awaitProcess(database, table, known, timeout, p -> p.ran() && p.terminal());
+  }
+
+  /** Tasks of one optimizing process, as listed by the process's task tab. */
+  public List<JsonNode> processTasks(String database, String table, String processId) {
+    String[] ids = ids(database, table);
+    return page(String.format(ApiPaths.PROCESS_TASKS, ids[0], ids[1], ids[2], encode(processId)));
   }
 
   // Snapshots tab

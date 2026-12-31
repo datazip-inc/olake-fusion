@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import io.olake.fusion.it.Contract.Catalog;
 import io.olake.fusion.it.Contract.Names;
+import io.olake.fusion.it.Contract.ProcessStatus;
 import io.olake.fusion.it.Contract.TableProps;
 import io.olake.fusion.it.harness.Await;
 import io.olake.fusion.it.harness.Env;
@@ -46,7 +47,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 
 /** Stack precondition, the per-test table, and the few assertions every test shares. */
 abstract class ItBase {
@@ -55,6 +58,9 @@ abstract class ItBase {
 
   static final String EVERY_MINUTE = "* * * * *";
   static final Duration PROCESS_TIMEOUT = Duration.ofMinutes(10);
+
+  /** {@link FileInfo#partition()} of a file of no partition. */
+  private static final String GLOBAL = "{}";
 
   static Fusion fusion;
 
@@ -116,6 +122,8 @@ abstract class ItBase {
 
     private final Path olakeLogs;
     private long nextSourceId = SEED_ROWS + 1;
+    /** The table's {@code self-optimizing.target-size}. */
+    private long targetSize = TARGET_SIZE;
 
     private TestTable(SparkTable table, Olake olake, Path olakeLogs) {
       this.table = table;
@@ -133,15 +141,25 @@ abstract class ItBase {
 
     /** As {@link #create(String)}, with OLake writing to {@code catalog}. */
     static TestTable create(String name, Catalog catalog) {
+      return create(name, catalog, "");
+    }
+
+    /**
+     * As {@link #create(String, Catalog)}, with OLake partitioning the table by {@code
+     * partitionRegex} (OLake's partition setting, e.g. {@code /{region,identity}}); empty for none.
+     */
+    static TestTable create(String name, Catalog catalog, String partitionRegex) {
       String tableName = catalog.tablePrefix() + name;
       Path workDir = Paths.get("target", "work", Env.RUN_ID, tableName);
-      Olake olake = new Olake(tableName, workDir, catalog);
+      Olake olake = new Olake(tableName, workDir, catalog, partitionRegex);
       Fusion.bindNamespace(olake.namespace(), catalog.catalogName());
       olake.createSource();
       olake.discover();
       olake.insert(1, SEED_ROWS);
       olake.sync();
-      SparkTable table = new SparkTable(catalog.catalogName(), olake.namespace(), Olake.TABLE);
+      SparkTable table =
+          new SparkTable(
+              catalog.catalogName(), olake.namespace(), Olake.TABLE, !partitionRegex.isEmpty());
       fusion.awaitTableListed(table.namespace(), table.name());
       // OLake-UI's target file size setting, which also enables optimization.
       fusion.setTableProperties(
@@ -167,6 +185,12 @@ abstract class ItBase {
           table.namespace(),
           table.name(),
           Map.of(TableProps.TARGET_SIZE, String.valueOf(bytes), TableProps.ENABLED, "true"));
+      targetSize = bytes;
+    }
+
+    /** The table's target file size. */
+    long targetSize() {
+      return targetSize;
     }
 
     // What a test reads of the table, through the user's query engine.
@@ -189,6 +213,11 @@ abstract class ItBase {
       return table.files();
     }
 
+    /** Rows the live position deletes delete, by the path of the data file they delete from. */
+    Map<String, Long> positionDeletedRows() {
+      return table.positionDeletedRows();
+    }
+
     /** Id of the snapshot the table points at. */
     String currentSnapshotId() {
       return table.currentSnapshotId();
@@ -197,6 +226,16 @@ abstract class ItBase {
     /** Health score Fusion serves for this table, as OLake-UI's table list shows it. */
     long healthScore() {
       return fusion.healthScore(table.namespace(), table.name());
+    }
+
+    /**
+     * Deletes the rows of {@code ids} in the source, without a sync, and in the table with one
+     * global equality delete, which OLake never writes. Source and table then agree again. The
+     * table must be partitioned by region.
+     */
+    void addGlobalEqualityDeletes(List<Long> ids) {
+      olake.delete(ids);
+      table.addGlobalEqualityDeletes(ids);
     }
 
     /** Time travels the table back to {@code snapshotId}. */
@@ -278,6 +317,12 @@ abstract class ItBase {
         assertEquals(onlyType, process.type(), "only " + onlyType + " may run, got " + all);
       }
     }
+    awaitSparkSeesLatest(t);
+    return run;
+  }
+
+  /** Waits until Spark reads the snapshot Fusion reports as the table's newest. */
+  static void awaitSparkSeesLatest(TestTable t) {
     Await.until(
         "Spark sees Fusion's newest snapshot of " + t.ident(),
         Duration.ofMinutes(2),
@@ -286,7 +331,6 @@ abstract class ItBase {
                 String.valueOf(t.currentSnapshotId()),
                 String.valueOf(fusion.latestSnapshotId(t.namespace(), t.name()))),
         ids -> ids.get(0).equals(ids.get(1)));
-    return run;
   }
 
   /**
@@ -308,10 +352,34 @@ abstract class ItBase {
   }
 
   /**
+   * Sets the cron of {@code type} to every minute and waits until the new process is RUNNING. A
+   * process that ends first is a setup error. The caller sets the crons back to Never.
+   *
+   * <p>A warm executor rewrites a test table in well under a second, faster than the 3 s poll can
+   * see the process RUNNING, so the caller must hold the task first: with the executors deleted,
+   * the optimizer holds it until Kubernetes starts a new executor, which takes several seconds;
+   * with every node also cordoned, until the nodes are uncordoned.
+   */
+  static Fusion.Process startAndAwaitRunning(TestTable t, String type, Set<String> known) {
+    setCrons(t, type);
+    Fusion.Process running =
+        fusion.awaitProcess(
+            t.namespace(),
+            t.name(),
+            known,
+            PROCESS_TIMEOUT,
+            p -> ProcessStatus.RUNNING.equals(p.status()) || p.terminal());
+    if (running.terminal()) {
+      fail("setup error: the " + type + " ended before it was seen RUNNING: " + running);
+    }
+    return running;
+  }
+
+  /**
    * OLake-UI's schedules: the crons of {@code types} every minute, the others Never. With no types,
    * every cron is Never. Optimization stays enabled, as the UI keeps it once a schedule is set.
    */
-  private static void setCrons(TestTable t, String... types) {
+  static void setCrons(TestTable t, String... types) {
     Set<String> every = Arrays.stream(types).map(TableProps::cronOf).collect(Collectors.toSet());
     Map<String, String> properties = new TreeMap<>();
     for (String cron :
@@ -400,6 +468,140 @@ abstract class ItBase {
     }
   }
 
+  /**
+   * Equality delete files of no partition: global deletes, which apply to every partition. Only a
+   * partitioned table has them, after {@link TestTable#addGlobalEqualityDeletes}.
+   */
+  static long globalEqualityDeletes(TestTable t) {
+    return t.files().stream()
+        .filter(f -> f.content() == SparkTable.EQUALITY_DELETES && GLOBAL.equals(f.partition()))
+        .count();
+  }
+
+  /** Equality delete files scoped to one partition of a partitioned table. */
+  static long partitionEqualityDeletes(TestTable t) {
+    return t.files().stream()
+        .filter(
+            f ->
+                f.content() == SparkTable.EQUALITY_DELETES
+                    && f.partition() != null
+                    && !GLOBAL.equals(f.partition()))
+        .count();
+  }
+
+  /**
+   * Setup precondition: the partitioned table holds at least one global and one partition-scoped
+   * equality delete file.
+   */
+  static void requireGlobalAndPartitionEqualityDeletes(TestTable t) {
+    if (globalEqualityDeletes(t) < 1 || partitionEqualityDeletes(t) < 1) {
+      fail(
+          "setup error: expected global and partition-scoped equality deletes before compaction: "
+              + t.files());
+    }
+  }
+
+  /**
+   * Paths of the data files up to {@code target / fragment-ratio}, the bound included, as Fusion's
+   * {@code CommonPartitionEvaluator#isFragmentFile} counts them.
+   */
+  static Set<String> fragments(TestTable t) {
+    long fragment = fragmentSize(t);
+    return dataFilePaths(t, size -> size <= fragment);
+  }
+
+  /**
+   * Paths of the data files above {@code target / fragment-ratio} and up to {@code target *
+   * min-target-size-ratio}, the upper bound included, as Fusion's {@code
+   * CommonPartitionEvaluator#isUndersizedSegmentFile} counts them.
+   */
+  static Set<String> undersized(TestTable t) {
+    long fragment = fragmentSize(t);
+    long minTarget = minTargetSize(t);
+    return dataFilePaths(t, size -> size > fragment && size <= minTarget);
+  }
+
+  /** Paths of every live data file. */
+  static Set<String> dataFilePaths(TestTable t) {
+    return filePaths(t, SparkTable.DATA);
+  }
+
+  /** Paths of the live files of {@code content}. */
+  static Set<String> filePaths(TestTable t, int content) {
+    return t.files().stream()
+        .filter(f -> f.content() == content)
+        .map(FileInfo::path)
+        .collect(Collectors.toCollection(TreeSet::new));
+  }
+
+  /** Setup precondition: the table holds at least {@code least} fragments; returns them. */
+  static Set<String> requireFragments(TestTable t, int least) {
+    Set<String> fragments = fragments(t);
+    if (fragments.size() < least) {
+      fail("setup error: expected at least " + least + " fragments: " + t.files());
+    }
+    return fragments;
+  }
+
+  /**
+   * Setup precondition: the table holds at least {@code least} undersized data files; returns them.
+   */
+  static Set<String> requireUndersized(TestTable t, int least) {
+    Set<String> undersized = undersized(t);
+    if (undersized.size() < least) {
+      fail("setup error: expected at least " + least + " undersized data files: " + t.files());
+    }
+    return undersized;
+  }
+
+  /**
+   * None of {@code before}, the data files the process had to rewrite, is still live. Only the
+   * inputs are checked: a rewrite of a few small files is itself small, so its output can be a
+   * fragment again.
+   */
+  static void assertRewritten(TestTable t, Set<String> before, String what) {
+    Set<String> left = dataFilePaths(t);
+    left.retainAll(before);
+    assertTrue(left.isEmpty(), what + " not rewritten: " + left + " in " + t.files());
+  }
+
+  /** Every one of {@code kept}, data files the process had to leave alone, is still live. */
+  static void assertKept(TestTable t, Set<String> kept, String what) {
+    Set<String> gone = new TreeSet<>(kept);
+    gone.removeAll(dataFilePaths(t));
+    assertTrue(gone.isEmpty(), what + " rewritten: " + gone + " in " + t.files());
+  }
+
+  /**
+   * Every partition holds at most one data file up to {@code target * min-target-size-ratio}: the
+   * file sizes a FULL leaves. A task writes files of the target size and one remainder, and a
+   * partition this small is one task.
+   */
+  static void assertAtMostOneUndersizedPerPartition(TestTable t) {
+    long minTarget = minTargetSize(t);
+    Map<String, Long> small =
+        t.files().stream()
+            .filter(f -> f.content() == SparkTable.DATA && f.size() <= minTarget)
+            .collect(
+                Collectors.groupingBy(
+                    f -> String.valueOf(f.partition()), TreeMap::new, Collectors.counting()));
+    small.forEach(
+        (partition, count) ->
+            assertTrue(
+                count <= 1,
+                count
+                    + " data files below the minimum target size in partition "
+                    + partition
+                    + ": "
+                    + t.files()));
+  }
+
+  /** Compaction did not add data files: the table has at most {@code before} of them. */
+  static void assertDataFilesAtMost(TestTable t, long before) {
+    long after = dataFiles(t);
+    assertTrue(after <= before, "data files " + after + " > " + before + ": " + t.files());
+  }
+
   /** Setup precondition: the table holds at least one delete file. */
   static void requireDeleteFiles(TestTable t) {
     List<FileInfo> files = t.files();
@@ -420,16 +622,52 @@ abstract class ItBase {
    * target * 0.75} and far above {@code target / 8}.
    */
   static void useSegmentSizedFiles(TestTable t) {
-    long smallest =
-        t.files().stream()
-            .filter(f -> f.content() == SparkTable.DATA)
-            .mapToLong(FileInfo::size)
-            .min()
-            .orElseThrow(() -> new IllegalStateException("no data files in " + t.ident()));
-    t.setTargetSize(smallest);
+    t.setTargetSize(smallestDataFile(t));
+  }
+
+  /**
+   * Gives the table a target size under which every one of its data files is a fragment, with room:
+   * {@code target / fragment-ratio} is twice the largest data file, so a file merged from a few of
+   * them is no longer a fragment.
+   */
+  static void useFragmentSizedFiles(TestTable t) {
+    t.setTargetSize(2 * largestDataFile(t) * TableProps.DEFAULT_FRAGMENT_RATIO);
+  }
+
+  /** Size of the smallest live data file. */
+  static long smallestDataFile(TestTable t) {
+    return dataFileSizes(t)
+        .min()
+        .orElseThrow(() -> new IllegalStateException("no data files in " + t.ident()));
+  }
+
+  /** Size of the largest live data file. */
+  static long largestDataFile(TestTable t) {
+    return dataFileSizes(t)
+        .max()
+        .orElseThrow(() -> new IllegalStateException("no data files in " + t.ident()));
   }
 
   // Helpers
+
+  private static LongStream dataFileSizes(TestTable t) {
+    return t.files().stream().filter(f -> f.content() == SparkTable.DATA).mapToLong(FileInfo::size);
+  }
+
+  private static long fragmentSize(TestTable t) {
+    return t.targetSize() / TableProps.DEFAULT_FRAGMENT_RATIO;
+  }
+
+  private static long minTargetSize(TestTable t) {
+    return (long) (t.targetSize() * TableProps.DEFAULT_MIN_TARGET_SIZE_RATIO);
+  }
+
+  private static Set<String> dataFilePaths(TestTable t, LongPredicate size) {
+    return t.files().stream()
+        .filter(f -> f.content() == SparkTable.DATA && size.test(f.size()))
+        .map(FileInfo::path)
+        .collect(Collectors.toCollection(TreeSet::new));
+  }
 
   private static long count(List<FileInfo> files, int content) {
     return files.stream().filter(f -> f.content() == content).count();
