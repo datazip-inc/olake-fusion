@@ -93,16 +93,19 @@ Rules used by both evaluator and plan:
   one position delete that was **not** written by the optimizer for this file
   (`TableFileUtil.isOptimizingPosDeleteFile`, name prefix `<datafile>-delete`).
 
-What happens per class (evaluator counters, then plan bucket in `AbstractPartitionPlan.addFile`):
+`AbstractPartitionPlan.addFile` passes each file to the evaluator and collects accepted files
+and their deletes in `candidateFiles`. It does not assign plan buckets. Rejected files reserve
+all their delete paths; delete counters are deduplicated per path (`isDuplicateDelete`).
+After necessity and run type are known, `beforeSplit` assigns candidates to buckets:
 
-| Class | Evaluator | Plan bucket |
-| --- | --- | --- |
-| Fragment | Counted in `fragmentFile*`, its deletes counted | `rewriteDataFiles` |
-| Undersized segment | Deletes counted; `rewriteSegmentFile*` if `fileShouldRewrite`, else `undersizedSegmentFile*` (and the two smallest sizes are cached) | `rewriteDataFiles` or `undersizedSegmentFiles` |
-| Target-size-reached | `rewriteSegmentFile*` if `fileShouldRewrite`; else `rewritePosSegmentFile*` if `segmentShouldRewritePos`; else **not added** | `rewriteDataFiles`, `rewritePosDataFiles`, or not added |
+| Class | MINOR (Lite) | MAJOR (Medium) | FULL |
+| --- | --- | --- | --- |
+| Fragment | `rewriteDataFiles` | `rewriteDataFiles` | `rewriteDataFiles` |
+| Undersized segment | Delete-only handling | `rewriteDataFiles` if `fileShouldRewrite`, else `undersizedSegmentFiles` | `rewriteDataFiles` if `fileShouldFullOptimizing`, else `undersizedSegmentFiles` |
+| Target-size-reached | Delete-only handling | `rewriteDataFiles` if `fileShouldRewrite`, else delete-only handling | `rewriteDataFiles` if `fileShouldFullOptimizing`, else delete-only handling |
 
-If a file is not added, all its delete paths go to `reservedDeleteFiles`. Deletes are counted once
-per path (`isDuplicateDelete`).
+Delete-only handling puts a segment in `rewritePosDataFiles` when `segmentShouldRewritePos`
+holds, preserving its data file; otherwise all its delete paths are reserved.
 
 ### Step 3: necessity and type (`CommonPartitionEvaluator.isNecessary`, cached)
 
@@ -121,9 +124,11 @@ per path (`isDuplicateDelete`).
 The process type (`AbstractOptimizingPlanner.planTasks`) is FULL if any planned partition is FULL,
 else MAJOR if any is MAJOR, else MINOR.
 
-Important: Minor and Major select files the **same way**. `fileShouldRewrite` only looks at the
-Full window, and undersized segments are bin-packed in every type. Major differs only in its trigger
-and in the label. `enoughContent()` exists but is not called.
+Selection is type-specific in `beforeSplit`: Minor rewrites fragment data and handles segment
+deletes without rewriting or merging segment data. Major additionally rewrites high-delete
+segments and bin-packs undersized segments, even when their total is below a target file size.
+Full keeps `fileShouldFullOptimizing` and the configured rewrite-all policy. Necessity and cron
+triggers remain evaluator decisions. `enoughContent()` exists but is not called.
 
 ### Step 4: split into tasks (`AbstractOptimizingPlanner.planTasks`, `BinPackingTaskSplitter`)
 
@@ -131,7 +136,8 @@ and in the label. `enoughContent()` exists but is not called.
    `Double.MAX_VALUE`, so every necessary partition is planned in one pass; `targetTaskCount` is
    computed but ignored by the bin-packing splitter.
 2. Per partition, `splitTasks`:
-   1. Bin-pack `undersizedSegmentFiles` with `BinPacking.ListPacker(max(targetSize, maxTaskSize),
+   1. Run `beforeSplit` to select candidates by optimizing type, then bin-pack
+      `undersizedSegmentFiles` with `BinPacking.ListPacker(max(targetSize, maxTaskSize),
       Integer.MAX_VALUE, false)` by file size. Bins with more than one file become rewrite tasks.
       A single-file bin goes to `disposeUndersizedSegmentFile`: moved to `rewritePosDataFiles` if
       `segmentShouldRewritePos`, else its deletes are reserved.
@@ -184,11 +190,12 @@ and in the label. `enoughContent()` exists but is not called.
 
 ## Extending or changing it
 
-- Decision rules belong in `CommonPartitionEvaluator`; Iceberg task shaping in `IcebergPartitionPlan`
-  (`buildTaskSplitter`, `buildTaskProperties`, `filterSplitTasks`).
+- Necessity and file classification belong in `CommonPartitionEvaluator`; run-specific candidate
+  selection belongs in `AbstractPartitionPlan.beforeSplit`. Iceberg task shaping belongs in
+  `IcebergPartitionPlan` (`buildTaskSplitter`, `buildTaskProperties`, `filterSplitTasks`).
 - Do not change casually: `reservedDeleteFiles` handling, the delete-file split in `buildTask`, the
-  bucket order in `AbstractPartitionPlan.addFile` (it must mirror the evaluator), and the size
-  classes. These decide which files the commit removes.
+  candidate collection in `AbstractPartitionPlan.addFile`, type-specific bucket selection in
+  `beforeSplit`, and the size classes. These decide which files the commit removes.
 - If the type of the cron that fired should drive planning, it has to be passed from
   `DefaultTableRuntime.pendingCronType` into the planner; today it is not.
 
