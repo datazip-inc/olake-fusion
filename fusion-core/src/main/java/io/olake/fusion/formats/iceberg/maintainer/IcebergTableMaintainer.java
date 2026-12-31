@@ -257,6 +257,7 @@ public class IcebergTableMaintainer implements TableMaintainer {
     LOG.info("Expired {} of {} snapshots of table {} older than {} (deletedFiles={}, sample={})", expired.size(), before.size(), table.name(), DateTimeUtil.formatTimestampMillis(olderThan), deletedFiles.get(), droppedFileSample);
     return summary;
   }
+
   public void expireDataFrom(DataExpirationConfig expirationConfig, Instant instant) {
     if (instant.equals(Instant.MIN)) {
       return;
