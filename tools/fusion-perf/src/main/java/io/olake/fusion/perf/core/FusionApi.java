@@ -99,6 +99,23 @@ public final class FusionApi {
     return body.path("result").path("list");
   }
 
+  /**
+   * The table's health at every snapshot Fusion checked in the last 7 days, oldest first: score,
+   * each check's value and the compaction run that committed the snapshot (GET .../health-history).
+   *
+   * @throws PerfException when Fusion does not answer or does not know the table yet
+   */
+  public JsonNode healthHistory(String catalog, TableIdentifier table) {
+    return get(
+        "/api/ams/v1/tables/catalogs/"
+            + encode(catalog)
+            + "/dbs/"
+            + encode(table.namespace().toString())
+            + "/tables/"
+            + encode(table.name())
+            + "/health-history?days=7");
+  }
+
   /** GETs {@code path} (under the server's base URL) and returns the body's "result". */
   public JsonNode get(String path) {
     return parse(send(HttpRequest.newBuilder(URI.create(baseUrl + path)).GET()), path)

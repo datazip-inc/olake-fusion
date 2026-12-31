@@ -239,7 +239,8 @@ public final class Main {
 
   /**
    * Each arm's snapshots (time, operation, summary) and Fusion's Runs with their summaries, for
-   * plot.py's table of what each compaction did.
+   * plot.py's table of what each compaction did, and each arm's health history as Fusion checked
+   * it, for plot.py's health chart.
    */
   private static void saveTableState(BenchmarkEnv env, Map<Arm, Table> tables, Results results) {
     for (Map.Entry<Arm, Table> entry : tables.entrySet()) {
@@ -264,6 +265,15 @@ public final class Main {
         }
       } catch (RuntimeException e) {
         LOG.warn("{}: table state not saved: {}", entry.getKey(), e.getMessage());
+      }
+      try {
+        // Fusion checks every table of its catalogs, the Spark arm's too
+        results.json(
+            "health-" + entry.getKey().name() + ".json",
+            env.fusion()
+                .healthHistory(env.settings().catalogName(), env.settings().table(entry.getKey())));
+      } catch (RuntimeException e) {
+        LOG.warn("{}: health history not saved: {}", entry.getKey(), e.getMessage());
       }
     }
   }

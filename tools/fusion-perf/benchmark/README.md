@@ -122,6 +122,7 @@ cores and 24 GB each) and the stack.
 | `result.json` | Every setting of the run, its arms, start and end |
 | `snapshots-FUSION.json`, `snapshots-SPARK.json` | Each arm's snapshots at the end of the run: `timestamp-ms`, `operation`, `summary` |
 | `processes-FUSION.json` | Fusion's runs of the table as its REST API lists them, with their summaries |
+| `health-FUSION.json`, `health-SPARK.json` | Each arm's health history as Fusion checked it (`health-history` API, last 7 days): score, each check's value and the compaction run of every checked snapshot |
 | `prepared.properties` | `sf`, `sets` and `cdc.share` of the last `prepare` (absent when this checkout never ran `prepare`) |
 | `report.html` | The summary and graphs of `plot.py` |
 | `logs/` | The benchmark's log, the stack's and the Spark pods' logs |
@@ -142,7 +143,9 @@ Each commit of `commits-<ARM>.csv` is a cross under the line, one colour per typ
 line up to the latency line at the commit's time. A last chart has one point per compaction run at
 its commit time: its `core_seconds` (runs written before `core_seconds` existed are left out).
 Times are in IST (UTC + 5:30). Zoom by dragging, double-click to reset, hover for details, click a
-legend entry to hide it. Failed queries are left out of the mean Q1 and counted per arm. Last, a
+legend entry to hide it. Failed queries are left out of the mean Q1 and counted per arm. A health
+chart has each arm's health score at every snapshot Fusion checked during the run, with Fusion's
+Warning and Critical limits (Fusion checks the Spark arm's table too). Last, a
 table of what each compaction did, from `snapshots-<ARM>.json` and `processes-FUSION.json`: data
 and delete files before its first commit, data files and GB rewritten, Fusion's read-only files,
 files written, delete files removed and added, and files after. It needs Python 3 only; the page

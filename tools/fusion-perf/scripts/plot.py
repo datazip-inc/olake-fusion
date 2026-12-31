@@ -32,7 +32,9 @@ in a strip under the line, one colour per type (ingestion, lite, medium, full,
 rewrite_data_files), with a dotted line up to the latency line at the commit's time, interpolated
 between the queries around it. A last chart has one point per compaction run at its commit time:
 its requested vcore-seconds. Runs written before core_seconds existed are left out of it. Failed
-queries (status FAILED) are left out of the latencies and the mean, and counted per arm. A table
+queries (status FAILED) are left out of the latencies and the mean, and counted per arm. Then each
+arm's health score at every snapshot Fusion checked during the run (health-<ARM>.json), with
+Fusion's Warning and Critical limits. A table
 of what each compaction did closes the page, from snapshots-<ARM>.json and processes-FUSION.json
 (written at the end of a run). Times are shown in IST (UTC + 5:30).
 
@@ -199,6 +201,36 @@ def json_file(path):
     return json.loads(path.read_text()) if path.exists() else None
 
 
+def health(run):
+    """Plotly traces and score limits of each arm's health score, from health-<ARM>.json.
+
+    Fusion checks a table's health at its snapshots; points before the run started (S0's, or an
+    earlier run's table of the same name) are left out. A compaction's commit is a larger marker.
+    """
+    result = json_file(run / "result.json") or {}
+    started = parse_time(result["started"]) if result.get("started") else 0
+    out, limits = [], None
+    for arm in ARMS:
+        history = json_file(run / f"health-{arm}.json")
+        if not history:
+            continue
+        limits = limits or (history.get("rules") or {}).get("SCORE")
+        points = [p for p in history.get("points") or [] if p["ts"] >= started]
+        text = []
+        for p in points:
+            checks = ", ".join(f"{k} {v}" for k, v in (p.get("checks") or {}).items() if v is not None)
+            run_text = f"<br>{p['run']['type']} run {p['run']['processId']}" if p.get("run") else ""
+            text.append(f"{p['operation']} by {p['producer']}{run_text}<br>{checks}")
+        out.append({
+            "type": "scatter", "mode": "lines+markers", "name": f"{arm} health score",
+            "x": [iso(p["ts"]) for p in points], "y": [p["score"] for p in points], "text": text,
+            "line": {"color": LINE_COLOURS[arm], "shape": "hv"},
+            "marker": {"size": [9 if p.get("run") else 4 for p in points], "color": LINE_COLOURS[arm]},
+            "hovertemplate": "%{x}<br>score %{y}<br>%{text}<extra>" + arm + "</extra>",
+        })
+    return out, limits
+
+
 def compaction_table(run):
     """HTML table of what each compaction did, from snapshots-<ARM>.json and processes-FUSION.json.
 
@@ -355,6 +387,20 @@ def main():
         "xaxis": {"title": "time (IST)"}, "yaxis": {"title": "vcore-seconds", "rangemode": "tozero"},
         "hovermode": "closest", "height": 500,
     }
+    health_traces, score_limits = health(run)
+    health_layout = {
+        "title": "Health score per checked snapshot (larger markers: compaction commits)",
+        "xaxis": {"title": "time (IST)"}, "yaxis": {"title": "health score", "range": [0, 105]},
+        "hovermode": "closest", "height": 500,
+        # Fusion's tiers: Warning below warningLimit, Critical below criticalLimit
+        "shapes": [{"type": "line", "xref": "paper", "x0": 0, "x1": 1, "y0": y, "y1": y,
+                    "line": {"color": colour, "dash": "dash", "width": 1}}
+                   for y, colour in (((score_limits or {}).get("warningLimit"), "#ff7f0e"),
+                                     ((score_limits or {}).get("criticalLimit"), "#d62728"))
+                   if y is not None],
+    }
+    health_div = ('<div id="health"></div>' if health_traces
+                  else "<p>Health score: not available (no health-&lt;ARM&gt;.json in the run).</p>")
     page = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>pf-bm {run.name}</title>
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
@@ -365,11 +411,12 @@ th, td {{ border: 1px solid #ccc; padding: 4px 8px; text-align: left; }}</style>
 {summary(run, sf)}
 <p>Drag to zoom, double-click to reset, click a legend entry to hide it. Crosses are commits;
 the dotted line joins each to the latency line at its time.</p>
-<div id="combined"></div><div id="stacked"></div><div id="vcores"></div>
+<div id="combined"></div><div id="stacked"></div><div id="vcores"></div>{health_div}
 <script>
 Plotly.newPlot("combined", {json.dumps(combined)}, {json.dumps(combined_layout)});
 Plotly.newPlot("stacked", {json.dumps(stacked)}, {json.dumps(stacked_layout)});
 Plotly.newPlot("vcores", {json.dumps(vcore)}, {json.dumps(vcore_layout)});
+if (document.getElementById("health")) Plotly.newPlot("health", {json.dumps(health_traces)}, {json.dumps(health_layout)});
 </script>
 {compaction_table(run)}
 </body></html>
