@@ -88,6 +88,11 @@
             <groupId>org.apache.amoro</groupId>
             <artifactId>amoro-shade-jackson-2</artifactId>
         </dependency>
+        <!-- the benchmark's crons, parsed as Fusion parses its own (fusion-core CronUtils) -->
+        <dependency>
+            <groupId>com.cronutils</groupId>
+            <artifactId>cron-utils</artifactId>
+        </dependency>
         <!-- The user's query engine, reached over Spark Connect, for TPC-H Q1 after each run. The
              build's Scala 2.13; the protocol does not depend on the server's Scala version -->
         <dependency>
