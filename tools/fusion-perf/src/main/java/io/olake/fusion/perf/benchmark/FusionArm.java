@@ -36,7 +36,9 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -51,16 +53,27 @@ final class FusionArm {
   private static final String API = "/api/ams/v1";
   private static final Duration OPTIMIZER_TIMEOUT = Duration.ofMinutes(5);
   private static final Duration HEARTBEAT = Duration.ofSeconds(60);
+  private static final long POLL_MILLIS = 10_000;
 
   /** The single benchmark table may use the whole optimizer. */
   private static final String FULL_QUOTA = "1.0";
 
   private final BenchmarkEnv env;
+  /**
+   * Runs created before this are an earlier run's: the table is re-registered under the same name,
+   * and Fusion can keep its history.
+   */
+  private final Instant notBefore;
   /** Runs already recorded, by process id. */
   private final Set<String> recorded = new HashSet<>();
 
   FusionArm(BenchmarkEnv env) {
+    this(env, Instant.EPOCH);
+  }
+
+  FusionArm(BenchmarkEnv env, Instant notBefore) {
     this.env = env;
+    this.notBefore = notBefore;
   }
 
   /**
@@ -120,11 +133,11 @@ final class FusionArm {
   }
 
   /**
-   * Records every Run that ended since the last call, failed ones too; skipped ones did nothing.
+   * Records every Run of this benchmark run that ended since the last call, failed ones too;
+   * skipped ones did nothing.
    */
   void record(TableIdentifier table, ArmResources resources, Results results) {
-    for (FusionProcess process :
-        env.fusion().optimizingProcesses(env.settings().catalogName(), table)) {
+    for (FusionProcess process : processes(table)) {
       if (process.isFinal()
           && !"SKIPPED".equals(process.status())
           && recorded.add(process.processId())) {
@@ -140,6 +153,45 @@ final class FusionArm {
             process.status());
       }
     }
+  }
+
+  /**
+   * Waits, up to {@code timeout}, for the Runs running now to end, as the Spark arm's last
+   * compaction is waited for; Runs that start meanwhile are not waited for.
+   */
+  void awaitRunning(TableIdentifier table, Duration timeout) throws InterruptedException {
+    Set<String> running = new HashSet<>();
+    for (FusionProcess process : processes(table)) {
+      if (!process.isFinal()) {
+        running.add(process.processId());
+      }
+    }
+    Instant deadline = Instant.now().plus(timeout);
+    while (!running.isEmpty()) {
+      if (Instant.now().isAfter(deadline)) {
+        LOG.warn("{}: Fusion runs {} still running after {}", table, running, timeout);
+        return;
+      }
+      LOG.info("{}: waiting for Fusion runs {}", table, running);
+      Thread.sleep(POLL_MILLIS);
+      for (FusionProcess process : processes(table)) {
+        if (process.isFinal()) {
+          running.remove(process.processId());
+        }
+      }
+    }
+  }
+
+  /** The table's Runs created since {@code notBefore}. */
+  private List<FusionProcess> processes(TableIdentifier table) {
+    List<FusionProcess> out = new ArrayList<>();
+    for (FusionProcess process :
+        env.fusion().optimizingProcesses(env.settings().catalogName(), table)) {
+      if (process.startTime() >= notBefore.toEpochMilli()) {
+        out.add(process);
+      }
+    }
+    return out;
   }
 
   /** Fusion's type as OLake-UI names it: Lite, Medium or Full. */

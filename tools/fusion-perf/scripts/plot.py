@@ -31,8 +31,10 @@ queries (query-<ARM>.csv: start time, runtime). Each commit of commits-<ARM>.csv
 in a strip under the line, one colour per type (ingestion, lite, medium, full,
 rewrite_data_files), with a dotted line up to the latency line at the commit's time, interpolated
 between the queries around it. A last chart has one point per compaction run at its commit time:
-its requested vcore-seconds. Runs written before core_seconds existed are left out of it. Times
-are shown in IST (UTC + 5:30).
+its requested vcore-seconds. Runs written before core_seconds existed are left out of it. Failed
+queries (status FAILED) are left out of the latencies and the mean, and counted per arm. A table
+of what each compaction did closes the page, from snapshots-<ARM>.json and processes-FUSION.json
+(written at the end of a run). Times are shown in IST (UTC + 5:30).
 
 Zoom by dragging, double-click to reset, hover for details, click a legend entry to hide it.
 Needs Python 3 only; the page loads plotly.js from its CDN.
@@ -74,11 +76,17 @@ def rows(path):
 
 
 def queries(run, arm):
-    """(time ms, latency s, compaction time so far s), oldest first."""
+    """(time ms, latency s, compaction time so far s) of the queries that ran, oldest first."""
     out = []
     for r in rows(run / f"query-{arm}.csv"):
+        if r.get("status") == "FAILED" or not r["runtime"]:
+            continue
         out.append((parse_time(r["time"]), int(r["runtime"]) / 1000, int(r["compaction_time"]) / 1000))
     return sorted(out)
+
+
+def failed_queries(run, arm):
+    return sum(1 for r in rows(run / f"query-{arm}.csv") if r.get("status") == "FAILED")
 
 
 def commits(run, arm):
@@ -183,7 +191,66 @@ def summary(run, sf):
 {row("Total compaction duration, s", "total", 1)}
 {row("Total compaction vcore-seconds", "cores", 1)}
 {row("Mean Q1 latency, s", "q1", 2, "q")}
+<tr><td>Failed Q1 queries (left out of the mean)</td><td>{failed_queries(run, "FUSION")}</td><td>{failed_queries(run, "SPARK")}</td><td></td></tr>
 </table>"""
+
+
+def json_file(path):
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def compaction_table(run):
+    """HTML table of what each compaction did, from snapshots-<ARM>.json and processes-FUSION.json.
+
+    A compaction's commits are the snapshots between its start and 60 s after its end that are not
+    ingestion (no pf-bm.set in the summary); "before" is the snapshot before the first of them.
+    """
+    processes = {p.get("startTime"): p.get("summary") or {}
+                 for p in json_file(run / "processes-FUSION.json") or []}
+    body = []
+    for arm in ARMS:
+        snapshots = sorted(json_file(run / f"snapshots-{arm}.json") or [], key=lambda s: s["timestamp-ms"])
+        if not snapshots:
+            continue
+        for r in rows(run / f"commits-{arm}.csv"):
+            if not r["start"]:
+                continue
+            start, end = parse_time(r["start"]), parse_time(r["time"])
+            commits = [s for s in snapshots if start <= s["timestamp-ms"] <= end + 60_000
+                       and "pf-bm.set" not in s["summary"]]
+            first = commits[0]["timestamp-ms"] if commits else end
+            earlier = [s for s in snapshots if s["timestamp-ms"] < min(first, start)]
+            before = earlier[-1]["summary"] if earlier else {}
+
+            def total(key):
+                return sum(int(s["summary"].get(key, 0) or 0) for s in commits)
+
+            def of(summary, key):
+                return int(summary.get(key, 0) or 0)
+
+            cells = [arm.capitalize(), r["type"], iso(start)[11:16], f"{(end - start) / 1000:.1f}", r["detail"],
+                     of(before, "total-data-files"), of(before, "total-delete-files")]
+            if not commits:
+                cells += ["no commit"] + [""] * 8
+            else:
+                after = commits[-1]["summary"]
+                fusion = processes.get(int(start)) if arm == "FUSION" else None
+                read_only = (f"{of(fusion, 'input-data-files(read-only)')} / "
+                             f"{of(fusion, 'input-data-size(read-only)') / 1e9:.2f}") if fusion else "-"
+                cells += [total("deleted-data-files"), f"{total('removed-files-size') / 1e9:.2f}", read_only,
+                          total("added-data-files"), total("removed-delete-files"), total("added-delete-files"),
+                          of(after, "total-data-files"), of(after, "total-delete-files")]
+            body.append("<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
+    if not body:
+        return "<p>What each compaction did: not available (no snapshots-&lt;ARM&gt;.json in the run).</p>"
+    head = ["Arm", "Type", "Start (IST)", "Duration s", "Status", "Data files before",
+            "Delete files before", "Data files rewritten", "GB removed (data + delete files)",
+            "Files / GB read only", "Data files written", "Delete files removed", "Delete files added",
+            "Data files after", "Delete files after"]
+    return ("<h3>What each compaction did</h3>\n<p>From the tables' snapshot summaries; Fusion's read-only "
+            "files (read in full to turn equality deletes into position deletes, not rewritten) from its "
+            "process summaries.</p>\n<table>\n<tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>\n"
+            + "\n".join(body) + "\n</table>")
 
 
 def vcore_traces(arm, by_type):
@@ -303,7 +370,9 @@ the dotted line joins each to the latency line at its time.</p>
 Plotly.newPlot("combined", {json.dumps(combined)}, {json.dumps(combined_layout)});
 Plotly.newPlot("stacked", {json.dumps(stacked)}, {json.dumps(stacked_layout)});
 Plotly.newPlot("vcores", {json.dumps(vcore)}, {json.dumps(vcore_layout)});
-</script></body></html>
+</script>
+{compaction_table(run)}
+</body></html>
 """
     out = run / "report.html"
     out.write_text(page)

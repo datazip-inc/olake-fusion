@@ -66,17 +66,8 @@ public final class FusionApi {
    * @throws PerfException when Fusion does not answer or does not know the table yet
    */
   public List<FusionProcess> optimizingProcesses(String catalog, TableIdentifier table) {
-    String path =
-        "/api/ams/v1/tables/catalogs/"
-            + encode(catalog)
-            + "/dbs/"
-            + encode(table.namespace().toString())
-            + "/tables/"
-            + encode(table.name())
-            + "/optimizing-processes?type=MINOR,MAJOR,FULL&page=1&pageSize=100";
-    JsonNode body = parse(send(HttpRequest.newBuilder(URI.create(baseUrl + path)).GET()), path);
     List<FusionProcess> processes = new ArrayList<>();
-    for (JsonNode item : body.path("result").path("list")) {
+    for (JsonNode item : optimizingProcessesJson(catalog, table)) {
       processes.add(
           new FusionProcess(
               item.path("processId").asText(),
@@ -88,6 +79,24 @@ public final class FusionApi {
               item.path("failReason").isNull() ? null : item.path("failReason").asText(null)));
     }
     return processes;
+  }
+
+  /**
+   * The same runs as {@link #optimizingProcesses}, as Fusion returns them, with their summaries.
+   *
+   * @throws PerfException when Fusion does not answer or does not know the table yet
+   */
+  public JsonNode optimizingProcessesJson(String catalog, TableIdentifier table) {
+    String path =
+        "/api/ams/v1/tables/catalogs/"
+            + encode(catalog)
+            + "/dbs/"
+            + encode(table.namespace().toString())
+            + "/tables/"
+            + encode(table.name())
+            + "/optimizing-processes?type=MINOR,MAJOR,FULL&page=1&pageSize=100";
+    JsonNode body = parse(send(HttpRequest.newBuilder(URI.create(baseUrl + path)).GET()), path);
+    return body.path("result").path("list");
   }
 
   /** GETs {@code path} (under the server's base URL) and returns the body's "result". */

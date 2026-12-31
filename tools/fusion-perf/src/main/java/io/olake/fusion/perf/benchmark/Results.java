@@ -41,9 +41,10 @@ import java.util.Map;
 final class Results {
   private static final ObjectMapper MAPPER =
       new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
-  private static final String QUERY_HEADER = "time,runtime,compaction_time";
+  private static final String QUERY_HEADER = "time,runtime,compaction_time,status";
 
   private final Path dir;
+  private int failedQueries;
 
   Results(Path dir) {
     this.dir = dir;
@@ -52,7 +53,19 @@ final class Results {
   /** Q1 started at {@code time} took {@code runtimeMs}; adds the arm's compaction time so far. */
   synchronized void query(Arm arm, Instant time, long runtimeMs) {
     append(
-        file("query", arm), QUERY_HEADER, time + "," + runtimeMs + "," + compactionMs(arm, time));
+        file("query", arm),
+        QUERY_HEADER,
+        time + "," + runtimeMs + "," + compactionMs(arm, time) + ",SUCCESS");
+  }
+
+  /** Q1 started at {@code time} failed: a row without runtime, so the failure shows. */
+  synchronized void queryFailed(Arm arm, Instant time) {
+    failedQueries++;
+    append(file("query", arm), QUERY_HEADER, time + ",," + compactionMs(arm, time) + ",FAILED");
+  }
+
+  synchronized int failedQueries() {
+    return failedQueries;
   }
 
   synchronized void commit(Arm arm, CommitRow row) {
@@ -65,6 +78,15 @@ final class Results {
       MAPPER.writeValue(dir.resolve("result.json").toFile(), result);
     } catch (IOException e) {
       throw new PerfException("Failed to write result.json: " + e.getMessage(), e);
+    }
+  }
+
+  /** {@code value} as {@code name}, a JSON file of the run's directory. */
+  void json(String name, Object value) {
+    try {
+      MAPPER.writeValue(dir.resolve(name).toFile(), value);
+    } catch (IOException e) {
+      throw new PerfException("Failed to write " + name + ": " + e.getMessage(), e);
     }
   }
 

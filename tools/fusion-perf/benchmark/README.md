@@ -117,9 +117,11 @@ cores and 24 GB each) and the stack.
 
 | File | Content |
 | --- | --- |
-| `query-FUSION.csv`, `query-SPARK.csv` | `time` (Q1 start, UTC), `runtime` (ms), `compaction_time` (ms: the arm's compaction runs that ended by `time`, summed) |
+| `query-FUSION.csv`, `query-SPARK.csv` | `time` (Q1 start, UTC), `runtime` (ms; empty when the query failed), `compaction_time` (ms: the arm's compaction runs that ended by `time`, summed), `status` (`SUCCESS` or `FAILED`) |
 | `commits-FUSION.csv`, `commits-SPARK.csv` | One row per commit on the arm's table: `time` (UTC; a compaction's is the end of its run), `type` (Fusion: `ingestion`, `lite`, `medium`, `full`; Spark: `ingestion`, `rewrite_data_files`), `detail` (ingestion: set and rows updated; compaction: `SUCCESS` or `FAILED`). A compaction also has `start`, the `executors` that ran, `memory_bytes` (peak working set of driver and executors) `cores` (requested by those executors) and `core_seconds` (each executor's requested cores times how long it ran during the run) |
 | `result.json` | Every setting of the run, its arms, start and end |
+| `snapshots-FUSION.json`, `snapshots-SPARK.json` | Each arm's snapshots at the end of the run: `timestamp-ms`, `operation`, `summary` |
+| `processes-FUSION.json` | Fusion's runs of the table as its REST API lists them, with their summaries |
 | `prepared.properties` | `sf`, `sets` and `cdc.share` of the last `prepare` (absent when this checkout never ran `prepare`) |
 | `report.html` | The summary and graphs of `plot.py` |
 | `logs/` | The benchmark's log, the stack's and the Spark pods' logs |
@@ -140,10 +142,17 @@ Each commit of `commits-<ARM>.csv` is a cross under the line, one colour per typ
 line up to the latency line at the commit's time. A last chart has one point per compaction run at
 its commit time: its `core_seconds` (runs written before `core_seconds` existed are left out).
 Times are in IST (UTC + 5:30). Zoom by dragging, double-click to reset, hover for details, click a
-legend entry to hide it. It needs Python 3 only; the page loads plotly.js from its CDN.
+legend entry to hide it. Failed queries are left out of the mean Q1 and counted per arm. Last, a
+table of what each compaction did, from `snapshots-<ARM>.json` and `processes-FUSION.json`: data
+and delete files before its first commit, data files and GB rewritten, Fusion's read-only files,
+files written, delete files removed and added, and files after. It needs Python 3 only; the page
+loads plotly.js from its CDN.
 
 A Fusion run is one optimizing process (skipped ones are not recorded). A Spark run is one
-`rewrite_data_files` call. Failed runs of both are recorded and logged.
+`rewrite_data_files` call. Failed runs of both are recorded and logged. Only Fusion runs created
+after the benchmark run started are recorded, and Fusion runs still going when the sets run out
+are waited for (up to 1 hour), as a running Spark compaction is. `run` exits with 1 when a query
+failed.
 
 ## One step at a time
 

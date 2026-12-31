@@ -22,6 +22,7 @@ package io.olake.fusion.perf.benchmark;
 
 import io.olake.fusion.perf.core.QueryEngine;
 import org.apache.iceberg.HasTableOperations;
+import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -30,6 +31,7 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -61,6 +63,8 @@ import java.util.concurrent.TimeUnit;
 public final class Main {
   private static final Logger LOG = LoggerFactory.getLogger(Main.class);
   private static final long FUSION_POLL_SECONDS = 30;
+  /** How long the end of a run waits for Fusion runs still going, as CronJob.close does. */
+  private static final Duration LAST_RUN_TIMEOUT = Duration.ofHours(1);
 
   private Main() {}
 
@@ -121,12 +125,13 @@ public final class Main {
       arms.add(Arm.parse(arm));
     }
     Map<String, Object> result = new LinkedHashMap<>();
+    Instant started = Instant.now();
     result.put("arms", arms);
-    result.put("started", Instant.now().toString());
+    result.put("started", started.toString());
     result.put("settings", settings.all());
     results.result(result);
 
-    FusionArm fusionArm = new FusionArm(env);
+    FusionArm fusionArm = new FusionArm(env, started);
     if (arms.contains(Arm.FUSION)) {
       fusionArm.setup();
     }
@@ -203,8 +208,15 @@ public final class Main {
       fusionPoll.shutdownNow();
       fusionPoll.awaitTermination(1, TimeUnit.MINUTES);
       if (arms.contains(Arm.FUSION)) {
+        try {
+          // as the jobs' close waits for a running Spark compaction
+          fusionArm.awaitRunning(settings.table(Arm.FUSION), LAST_RUN_TIMEOUT);
+        } catch (RuntimeException e) {
+          LOG.warn("Fusion runs not awaited: {}", e.getMessage());
+        }
         recordFusion(fusionArm, settings, resources, results);
       }
+      saveTableState(env, tables, results);
       if (sparkArm != null) {
         sparkArm.close();
       }
@@ -213,7 +225,47 @@ public final class Main {
       result.put("finished", Instant.now().toString());
       results.result(result);
     }
+    return failedQueries(results);
+  }
+
+  /** 1 when a query failed, so a run with gaps in its latencies does not pass for a clean one. */
+  private static int failedQueries(Results results) {
+    if (results.failedQueries() > 0) {
+      LOG.error("{} queries failed", results.failedQueries());
+      return 1;
+    }
     return 0;
+  }
+
+  /**
+   * Each arm's snapshots (time, operation, summary) and Fusion's Runs with their summaries, for
+   * plot.py's table of what each compaction did.
+   */
+  private static void saveTableState(BenchmarkEnv env, Map<Arm, Table> tables, Results results) {
+    for (Map.Entry<Arm, Table> entry : tables.entrySet()) {
+      try {
+        Table table = entry.getValue();
+        table.refresh();
+        List<Map<String, Object>> snapshots = new ArrayList<>();
+        for (Snapshot snapshot : table.snapshots()) {
+          Map<String, Object> row = new LinkedHashMap<>();
+          row.put("timestamp-ms", snapshot.timestampMillis());
+          row.put("operation", snapshot.operation());
+          row.put("summary", snapshot.summary());
+          snapshots.add(row);
+        }
+        results.json("snapshots-" + entry.getKey().name() + ".json", snapshots);
+        if (entry.getKey() == Arm.FUSION) {
+          results.json(
+              "processes-FUSION.json",
+              env.fusion()
+                  .optimizingProcessesJson(
+                      env.settings().catalogName(), env.settings().table(Arm.FUSION)));
+        }
+      } catch (RuntimeException e) {
+        LOG.warn("{}: table state not saved: {}", entry.getKey(), e.getMessage());
+      }
+    }
   }
 
   /** --ingestion, --compaction or --query, once, on {@code --arm}. */
@@ -247,14 +299,20 @@ public final class Main {
             new QueryEngine(settings.queryUrl(arm), settings.config(), settings.catalogName())) {
           query(settings, engine, arm, results);
         }
-        return 0;
+        return failedQueries(results);
     }
   }
 
   private static void query(
       BenchmarkSettings settings, QueryEngine engine, Arm arm, Results results) {
     Instant start = Instant.now();
-    long millis = engine.tpchQ1(settings.catalogName() + "." + settings.table(arm)).millis();
+    long millis;
+    try {
+      millis = engine.tpchQ1(settings.catalogName() + "." + settings.table(arm)).millis();
+    } catch (RuntimeException e) {
+      results.queryFailed(arm, start);
+      throw e;
+    }
     results.query(arm, start, millis);
     LOG.info("{}: Q1 {} ms", arm, millis);
   }
