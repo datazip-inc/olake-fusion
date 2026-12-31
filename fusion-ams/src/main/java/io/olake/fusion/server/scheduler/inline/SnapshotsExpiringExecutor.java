@@ -60,8 +60,8 @@ import java.util.stream.Collectors;
 
 /**
  * Expires the snapshots of a table when its {@code snapshot-expire.trigger.cron} fires, checked
- * every minute, and records each run as one row of {@code snapshot_expiry_process}. No file is
- * deleted. Runs never touch compaction state.
+ * every minute, records each run as one row of {@code snapshot_expiry_process}, and deletes
+ * expired files when cleanup is enabled. Runs never touch compaction state.
  */
 public class SnapshotsExpiringExecutor extends PeriodicTableScheduler {
   private static final Logger LOG = LoggerFactory.getLogger(SnapshotsExpiringExecutor.class);
