@@ -103,7 +103,7 @@ public class LocalSessionFactory implements TerminalSessionFactory {
   private void updateSessionConf(
       SparkSession session, List<String> logs, String key, String value) {
     session.conf().set(key, value);
-    if (sensitiveConfKeys.contains(key)) {
+    if (sensitiveConfKeys.contains(key) || DesensitizationUtil.isSensitiveKey(key)) {
       logs.add(key + "  " + DesensitizationUtil.desensitize(value));
     } else {
       logs.add(key + "  " + value);

@@ -214,7 +214,7 @@ public class TerminalSessionContext {
               executionResult.appendLog("fetch terminal session: " + sessionId);
               executionResult.appendLogs(session.logs());
               for (String key : session.configs().keySet()) {
-                if (sensitiveConfKeys.contains(key)) {
+                if (sensitiveConfKeys.contains(key) || DesensitizationUtil.isSensitiveKey(key)) {
                   executionResult.appendLog(
                       "session configuration: "
                           + key
