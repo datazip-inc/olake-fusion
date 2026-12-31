@@ -20,15 +20,19 @@
 """Graph of one benchmark run (benchmark.sh run): TPC-H Q1 latency over time for both arms, with
 every commit marked.
 
-  plot.py <run-dir>      writes <run-dir>/report.html
+  plot.py <run-dir> [--sf N]      writes <run-dir>/report.html; benchmark.sh run calls it
 
-The page has the two arms in one chart, then each arm in its own chart. A latency line joins the
-arm's queries (query-<ARM>.csv: start time, runtime). Each commit of commits-<ARM>.csv is a cross
+The page opens with a summary: the scale factor (--sf, else sf of prepared.properties, which
+benchmark.sh copies from the last prepare into the run directory), the compaction crons from
+result.json, and Fusion against Spark for the mean compaction duration, the total compaction
+duration and vcore-seconds, and the mean Q1 latency, each change as (Fusion - Spark) / Spark.
+Then the two arms in one chart, then each arm in its own chart. A latency line joins the arm's
+queries (query-<ARM>.csv: start time, runtime). Each commit of commits-<ARM>.csv is a cross
 in a strip under the line, one colour per type (ingestion, lite, medium, full,
 rewrite_data_files), with a dotted line up to the latency line at the commit's time, interpolated
 between the queries around it. A last chart has one point per compaction run at its commit time:
-its requested vcore-seconds divided by its runtime, the vcores it held on average. Runs written
-before core_seconds existed use cores instead.
+its requested vcore-seconds. Runs written before core_seconds existed are left out of it. Times
+are shown in IST (UTC + 5:30).
 
 Zoom by dragging, double-click to reset, hover for details, click a legend entry to hide it.
 Needs Python 3 only; the page loads plotly.js from its CDN.
@@ -37,7 +41,7 @@ Needs Python 3 only; the page loads plotly.js from its CDN.
 import csv
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ARMS = ("FUSION", "SPARK")
@@ -48,6 +52,7 @@ TYPE_COLOURS = {
     "SPARK": {"ingestion": "#17becf", "rewrite_data_files": "#9467bd"},
 }
 OTHER_COLOUR = "#7f7f7f"
+IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def parse_time(text):
@@ -90,23 +95,95 @@ def commits(run, arm):
 
 
 def vcores(run, arm):
-    """Per compaction type: (commit time ms, vcore-seconds / runtime, hover text), in file order."""
+    """Per compaction type: (commit time ms, vcore-seconds, hover text), in file order."""
     out = {}
     for r in rows(run / f"commits-{arm}.csv"):
-        if not r["start"]:
+        if not r["start"] or not r.get("core_seconds"):
             continue
         t = parse_time(r["time"])
         seconds = (t - parse_time(r["start"])) / 1000
-        if r.get("core_seconds") and seconds > 0:
-            y = float(r["core_seconds"]) / seconds
-            text = f"{r['core_seconds']} vcore-s in {seconds:.1f} s"
-        elif r["cores"]:
-            y = float(r["cores"])
-            text = f"cores {r['cores']} (no core_seconds), {seconds:.1f} s"
-        else:
-            continue
+        y = float(r["core_seconds"])
+        text = f"{y:.1f} vcore-s in {seconds:.1f} s"
         out.setdefault(r["type"], []).append((t, y, f"{r['type']} {r['detail']}: {text}"))
     return out
+
+
+def compactions(run, arm):
+    """(duration s, vcore-seconds or None) of every compaction run, in file order."""
+    out = []
+    for r in rows(run / f"commits-{arm}.csv"):
+        if r["start"]:
+            seconds = (parse_time(r["time"]) - parse_time(r["start"])) / 1000
+            out.append((seconds, float(r["core_seconds"]) if r.get("core_seconds") else None))
+    return out
+
+
+def change(fusion, spark):
+    """A summary cell: the formula and the change of Fusion against Spark, in percent."""
+    if fusion is None or spark is None or spark == 0:
+        return "not available"
+    pct = (fusion - spark) / spark * 100
+    return f"({fusion:.2f} &minus; {spark:.2f}) / {spark:.2f} = {'+' if pct >= 0 else '&minus;'}{abs(pct):.1f} %"
+
+
+def summary(run, sf):
+    """HTML tables of the scale factor, the crons and Fusion against Spark."""
+    result = json.loads((run / "result.json").read_text()) if (run / "result.json").exists() else {}
+    settings = result.get("settings", {})
+    if not sf and (run / "prepared.properties").exists():
+        for line in (run / "prepared.properties").read_text().splitlines():
+            if line.startswith("sf="):
+                sf = line[3:].strip()
+
+    def setting(key):
+        return f"<code>{settings[key]}</code>" if settings.get(key) else "not set"
+
+    stats = {}
+    for arm in ARMS:
+        runs = compactions(run, arm)
+        durations = [d for d, _ in runs]
+        cores = [c for _, c in runs]
+        latencies = [y for _, y, _ in queries(run, arm)]
+        stats[arm] = {
+            "n": len(runs),
+            "mean": sum(durations) / len(durations) if durations else None,
+            "total": sum(durations) if durations else None,
+            "cores": sum(cores) if cores and None not in cores else None,
+            "q": len(latencies),
+            "q1": sum(latencies) / len(latencies) if latencies else None,
+        }
+
+    def row(name, key, digits, count=None):
+        cells = []
+        for arm in ARMS:
+            value = stats[arm][key]
+            cell = "not available" if value is None else f"{value:,.{digits}f}"
+            if count and value is not None:
+                cell += f" (n = {stats[arm][count]})"
+            cells.append(cell)
+        return (f"<tr><td>{name}</td><td>{cells[0]}</td><td>{cells[1]}</td>"
+                f"<td>{change(stats['FUSION'][key], stats['SPARK'][key])}</td></tr>")
+
+    when = ""
+    if result.get("started") and result.get("finished"):
+        when = (f"<p>{iso(parse_time(result['started']))[:16].replace('T', ' ')} to "
+                f"{iso(parse_time(result['finished']))[:16].replace('T', ' ')} IST</p>")
+    return f"""{when}<table>
+<tr><th>Setting</th><th>Value</th></tr>
+<tr><td>Scale factor</td><td>{f"SF {sf}" if sf else "not available"}</td></tr>
+<tr><td>Fusion Lite cron</td><td>{setting("fusion.minor.cron")}</td></tr>
+<tr><td>Fusion Medium cron</td><td>{setting("fusion.major.cron")}</td></tr>
+<tr><td>Fusion Full cron</td><td>{setting("fusion.full.cron")}</td></tr>
+<tr><td>Spark <code>rewrite_data_files</code> cron</td><td>{setting("compaction.spark.cron")}</td></tr>
+<tr><td>Ingestion / Q1 cron</td><td>{setting("ingestion.cron")} / {setting("query.cron")}</td></tr>
+</table>
+<table>
+<tr><th>Metric</th><th>Fusion</th><th>Spark</th><th>Change = (Fusion &minus; Spark) / Spark</th></tr>
+{row("Mean compaction duration, s", "mean", 1, "n")}
+{row("Total compaction duration, s", "total", 1)}
+{row("Total compaction vcore-seconds", "cores", 1)}
+{row("Mean Q1 latency, s", "q1", 2, "q")}
+</table>"""
 
 
 def vcore_traces(arm, by_type):
@@ -116,7 +193,7 @@ def vcore_traces(arm, by_type):
         "text": [text for _, _, text in marks],
         "marker": {"symbol": "circle" if arm == "FUSION" else "diamond", "size": 9,
                    "color": TYPE_COLOURS[arm].get(kind, OTHER_COLOUR)},
-        "hovertemplate": "%{x}<br>%{y:.2f} vcores<br>%{text}<extra>" + arm + "</extra>",
+        "hovertemplate": "%{x}<br>%{y:.1f} vcore-s<br>%{text}<extra>" + arm + "</extra>",
     } for kind, marks in by_type.items()]
 
 
@@ -137,7 +214,7 @@ def latency_at(points, t):
 
 
 def iso(ms):
-    return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(ms / 1000, IST).isoformat(timespec="seconds")
 
 
 def traces(arm, points, by_type, strip_y, axis):
@@ -174,9 +251,13 @@ def traces(arm, points, by_type, strip_y, axis):
 
 
 def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: plot.py <run-dir>")
-    run = Path(sys.argv[1])
+    args = sys.argv[1:]
+    sf = None
+    if len(args) == 3 and args[1] == "--sf":
+        sf = args[2]
+    elif len(args) != 1:
+        sys.exit("usage: plot.py <run-dir> [--sf N]")
+    run = Path(args[0])
     if not run.is_dir():
         sys.exit(f"no run directory {run}")
     data = {arm: (queries(run, arm), commits(run, arm)) for arm in ARMS}
@@ -192,26 +273,29 @@ def main():
         trace["showlegend"] = False
     axis = {"title": "query latency (s)", "range": [-top * 0.15, top * 1.1], "zeroline": True}
     combined_layout = {
-        "title": "Q1 latency, both arms", "xaxis": {"title": "time (UTC)", "rangeslider": {}},
+        "title": "Q1 latency, both arms", "xaxis": {"title": "time (IST)", "rangeslider": {}},
         "yaxis": axis, "hovermode": "closest", "height": 600,
     }
     stacked_layout = {
         "title": "Q1 latency per arm (top FUSION, bottom SPARK)", "height": 800,
         "grid": {"rows": 2, "columns": 1, "pattern": "independent"}, "hovermode": "closest",
-        "xaxis": {"title": "time (UTC)"}, "yaxis": dict(axis, domain=[0.55, 1]),
+        "xaxis": {"title": "time (IST)"}, "yaxis": dict(axis, domain=[0.55, 1]),
         "yaxis2": dict(axis, domain=[0, 0.45]), "xaxis2": {"matches": "x"},
     }
     vcore = [trace for arm in ARMS for trace in vcore_traces(arm, vcores(run, arm))]
     vcore_layout = {
-        "title": "Compaction vcore-seconds / runtime (FUSION circles, SPARK diamonds)",
-        "xaxis": {"title": "time (UTC)"}, "yaxis": {"title": "vcores", "rangemode": "tozero"},
+        "title": "Compaction vcore-seconds per run (FUSION circles, SPARK diamonds)",
+        "xaxis": {"title": "time (IST)"}, "yaxis": {"title": "vcore-seconds", "rangemode": "tozero"},
         "hovermode": "closest", "height": 500,
     }
     page = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>pf-bm {run.name}</title>
-<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script></head>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>table {{ border-collapse: collapse; margin: 8px 0 16px; }}
+th, td {{ border: 1px solid #ccc; padding: 4px 8px; text-align: left; }}</style></head>
 <body style="font-family: sans-serif">
 <h2>pf-bm run {run.name}</h2>
+{summary(run, sf)}
 <p>Drag to zoom, double-click to reset, click a legend entry to hide it. Crosses are commits;
 the dotted line joins each to the latency line at its time.</p>
 <div id="combined"></div><div id="stacked"></div><div id="vcores"></div>

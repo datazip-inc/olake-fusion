@@ -21,16 +21,19 @@
 # one compacted by Fusion, one by Spark's rewrite_data_files, with TPC-H Q1 timed on both. For
 # reproducing benchmarks locally; not run in CI. See tools/fusion-perf/benchmark/README.md.
 #
-#   benchmark.sh prepare --sf N --sets N [--cdc-share S] [--pin FILE]
-#       Starts the stack, generates TPC-H with the pinned dbgen and writes S0 and N CDC sets;
-#       --cdc-share: the share of dbgen's refresh volume per set, in (0, 1] (default 1)
+#   benchmark.sh prepare [--sf N] [--sets N] [--cdc-share S] [--pin FILE]
+#       Starts the stack, generates TPC-H with the pinned dbgen and writes S0 and N CDC sets
+#       (default SF 50, 90 sets); --cdc-share: the share of dbgen's refresh volume per set, in
+#       (0, 1] (default: cdc.share of config/benchmark.properties)
 #   benchmark.sh run --out DIR [options]
-#       Starts the stack (if not up), runs both arms until the sets run out, and writes the
-#       results to DIR/result/pf-bm/<YYYY-MM-DD>-<n>/
+#       Starts the stack (if not up), runs both arms until the sets run out, writes the results to
+#       DIR/result/pf-bm/<YYYY-MM-DD>-<n>/ and their graph, report.html (plot.py)
 #         --arm FUSION|SPARK          only one arm (default: both, at the same time)
 #         --minor-cron C, --major-cron C, --full-cron C
-#                                     Fusion's Lite, Medium and Full crons (default: never)
-#         --spark-cron C              the Spark arm's rewrite_data_files cron (default: never)
+#                                     Fusion's Lite, Medium and Full crons (default: those of
+#                                     config/benchmark.properties)
+#         --spark-cron C              the Spark arm's rewrite_data_files cron (default: that of
+#                                     config/benchmark.properties)
 #         --parallelism P             Fusion's optimizer threads and, on both arms, the most
 #                                     executors (default 3)
 #         --executor-memory M         both arms' executor memory (default 8g)
@@ -52,6 +55,8 @@ BM_COMPOSE="$PERF_DIR/benchmark/docker-compose.yml"
 KIND_NODE=fusion-test-cluster-control-plane
 KUBECTL=(docker exec -i "$KIND_NODE" kubectl --kubeconfig /etc/kubernetes/admin.conf)
 WORK="$PERF_DIR/target/benchmark"
+# what the last prepare wrote (sf, sets, cdc.share); run copies it into the run's directory
+PREPARED="$WORK/prepared.properties"
 PIN="${DBGEN_PIN:-$SCRIPT_DIR/tpch-dbgen.pin}"
 PARALLELISM=3
 EXECUTOR_MEMORY=8g
@@ -145,7 +150,8 @@ stop_run() {
 }
 
 prepare() {
-  local sf=1 sets="" share=1
+  local sf=50 sets=90 share
+  share="$(sed -n 's/^cdc\.share=//p' "$PERF_DIR/config/benchmark.properties")"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --sf) sf="$2"; shift 2 ;;
@@ -155,8 +161,8 @@ prepare() {
       *) die "unknown argument: $1" ;;
     esac
   done
-  [[ -n "$sets" ]] || die "--sets N is required"
   mkdir -p "$WORK"
+  rm -f "$PREPARED"
   fetch_and_build_generator
   local out="$WORK/generated"
   rm -rf "$out"
@@ -167,6 +173,7 @@ prepare() {
   CLASSPATH_VALUE="$(classpath)"
   up
   bench prepare --dbgen-dir "$out" --sf "$sf" --sets "$sets" "cdc.share=$share"
+  printf 'sf=%s\nsets=%s\ncdc.share=%s\n' "$sf" "$sets" "$share" > "$PREPARED"
 }
 
 run() {
@@ -209,6 +216,8 @@ run() {
   wait "$BENCH_PID" || status=$?
   trap - INT TERM
   collect_logs
+  [[ -f "$PREPARED" ]] && cp "$PREPARED" "$RUN_DIR/"
+  python3 "$SCRIPT_DIR/plot.py" "$RUN_DIR" || echo "benchmark.sh: plot.py failed; rerun it on $RUN_DIR" >&2
   return $status
 }
 
@@ -226,5 +235,5 @@ case "${1:-}" in
   prepare) shift; prepare "$@" ;;
   run) shift; run "$@" ;;
   down) shift; down "$@" ;;
-  *) echo "usage: $0 prepare --sf N --sets N [--cdc-share S] | run --out DIR [options] | down [--all]" >&2; exit 2 ;;
+  *) echo "usage: $0 prepare [--sf N] [--sets N] [--cdc-share S] | run --out DIR [options] | down [--all]" >&2; exit 2 ;;
 esac
